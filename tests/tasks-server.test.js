@@ -853,7 +853,7 @@ test('החזרה: הודעה אוטומטית רק למי שנעלם, פעם א�
   const db = fakeDb({
     todoPushTokens: { away: { d: { token: 'A' } }, here: { d: { token: 'H' } }, mute: {} },
     todoStats: { users: { away: { last: now - 20 * DAY }, here: { last: now - 1 * DAY }, mute: { last: now - 40 * DAY } } },
-    todoCfg: { winback: { hour: '00:00' } },
+    todoCfg: { winback: { hour: ilAgo(0).time.slice(0, 2) + ':00', shabbat: true } },
     todo: { users: {
       away: { tasks: { t1: { name: 'לשלם לספק' }, t2: { name: 'להזמין קולה' }, t3: { name: 'ישן', done: true } } },
       here: { tasks: { t1: { name: 'משהו' } } },
@@ -884,7 +884,7 @@ test('החזרה: כיבוי בהגדרות, ושליחה ידנית מהפאנ�
   const db = fakeDb({
     todoPushTokens: { away: { d: { token: 'A' } } },
     todoStats: { users: { away: { last: now - 20 * DAY } } },
-    todoCfg: { winback: { on: false, hour: '00:00' } },
+    todoCfg: { winback: { on: false, hour: ilAgo(0).time.slice(0, 2) + ':00', shabbat: true } },
     todo: { users: { away: { tasks: {} } } },
   });
   const admin = fakeAdmin({});
@@ -909,4 +909,55 @@ test('החזרה: כיבוי בהגדרות, ושליחה ידנית מהפאנ�
   const cfg = await call('POST', '/tasks/winback/cfg', { token: 'r', body: { on: true, days: 14 } });
   assert.equal(cfg.body.on, true);
   assert.equal(cfg.body.days, 14);
+});
+
+test('החזרה: נשלח לפי השעה אצל המשתמש, ולא בשישי-שבת', async () => {
+  const DAY = 864e5, now = Date.now();
+  // שעה 10:00 בטוקיו (UTC+9) היא בדיוק עכשיו, מתי שלא תרוץ הבדיקה
+  const hNow = Number(new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', hourCycle: 'h23', hour: '2-digit' }).format(new Date()));
+  const zone = (want) => 'Etc/GMT' + (((want - hNow) % 24 + 24) % 24 > 12 ? '+' + (24 - (((want - hNow) % 24 + 24) % 24)) : '-' + (((want - hNow) % 24 + 24) % 24));
+  const tz10 = zone(10); // אזור זמן שבו השעה עכשיו 10
+  const tz3 = zone(3);   // אזור זמן שבו השעה עכשיו 3 בלילה
+  const wd = new Intl.DateTimeFormat('en-US', { timeZone: tz10, weekday: 'short' }).format(new Date());
+  const db = fakeDb({
+    todoPushTokens: { far: { d: { token: 'F' } }, night: { d: { token: 'N' } } },
+    todoPrefs: { far: { tz: tz10 }, night: { tz: tz3 } },
+    todoStats: { users: { far: { last: now - 20 * DAY }, night: { last: now - 20 * DAY } } },
+    todoCfg: { winback: { hour: '10:00', shabbat: true } },
+    todo: { users: { far: { tasks: { t: { name: 'משימה' } } }, night: { tasks: { t: { name: 'משימה' } } } } },
+  });
+  const admin = fakeAdmin({});
+  const { timers } = load(['taskReminders', 'tasksAccess'], db, admin);
+  await timers.find((x) => x.kind === 'interval' && x.ms === 60000).f();
+  const wb = admin.sent.filter((m) => m.data && m.data.taskId === 'winback');
+  assert.equal(wb.length, 1, 'רק מי שאצלו 10 בבוקר');
+  assert.equal(wb[0].tokens[0], 'F');
+
+  // אותו מצב בדיוק, אבל בלי אישור לשישי-שבת
+  const db2 = fakeDb({
+    todoPushTokens: { far: { d: { token: 'F' } } },
+    todoPrefs: { far: { tz: tz10 } },
+    todoStats: { users: { far: { last: now - 20 * DAY } } },
+    todoCfg: { winback: { hour: '10:00' } },
+    todo: { users: { far: { tasks: { t: { name: 'משימה' } } } } },
+  });
+  const admin2 = fakeAdmin({});
+  const { timers: t2 } = load(['taskReminders', 'tasksAccess'], db2, admin2);
+  await t2.find((x) => x.kind === 'interval' && x.ms === 60000).f();
+  const n2 = admin2.sent.filter((m) => m.data && m.data.taskId === 'winback').length;
+  assert.equal(n2, ['Fri', 'Sat'].includes(wd) ? 0 : 1, 'בשישי-שבת לא שולחים (' + wd + ')');
+});
+
+test('החזרה: שישי ושבת מדולגים, לפי היום אצל המשתמש', async () => {
+  const { restDay } = require('../taskReminders');
+  const at9 = (d) => Date.parse('2026-12-0' + d + 'T09:00:00+02:00'); // 4=שישי 5=שבת 6=ראשון
+  assert.equal(restDay(at9(4), null, false), true, 'שישי');
+  assert.equal(restDay(at9(5), null, false), true, 'שבת');
+  assert.equal(restDay(at9(6), null, false), false, 'ראשון');
+  assert.equal(restDay(at9(3), null, false), false, 'חמישי');
+  assert.equal(restDay(at9(4), null, true), false, 'כשמאשרים – גם בשישי');
+  // לפי היום אצל המשתמש: בישראל עוד חמישי בערב, בטוקיו כבר שישי
+  const thuEve = Date.parse('2026-12-03T22:00:00+02:00');
+  assert.equal(restDay(thuEve, 'Asia/Jerusalem', false), false);
+  assert.equal(restDay(thuEve, 'Asia/Tokyo', false), true);
 });
