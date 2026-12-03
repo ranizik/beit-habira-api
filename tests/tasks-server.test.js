@@ -853,7 +853,7 @@ test('החזרה: הודעה אוטומטית רק למי שנעלם, פעם א�
   const db = fakeDb({
     todoPushTokens: { away: { d: { token: 'A' } }, here: { d: { token: 'H' } }, mute: {} },
     todoStats: { users: { away: { last: now - 20 * DAY }, here: { last: now - 1 * DAY }, mute: { last: now - 40 * DAY } } },
-    todoCfg: { winback: { hour: ilAgo(0).time.slice(0, 2) + ':00', shabbat: true } },
+    todoCfg: { winback: { on: true, hour: ilAgo(0).time.slice(0, 2) + ':00', shabbat: true } },
     todo: { users: {
       away: { tasks: { t1: { name: 'לשלם לספק' }, t2: { name: 'להזמין קולה' }, t3: { name: 'ישן', done: true } } },
       here: { tasks: { t1: { name: 'משהו' } } },
@@ -923,7 +923,7 @@ test('החזרה: נשלח לפי השעה אצל המשתמש, ולא בשיש�
     todoPushTokens: { far: { d: { token: 'F' } }, night: { d: { token: 'N' } } },
     todoPrefs: { far: { tz: tz10 }, night: { tz: tz3 } },
     todoStats: { users: { far: { last: now - 20 * DAY }, night: { last: now - 20 * DAY } } },
-    todoCfg: { winback: { hour: '10:00', shabbat: true } },
+    todoCfg: { winback: { on: true, hour: '10:00', shabbat: true } },
     todo: { users: { far: { tasks: { t: { name: 'משימה' } } }, night: { tasks: { t: { name: 'משימה' } } } } },
   });
   const admin = fakeAdmin({});
@@ -938,7 +938,7 @@ test('החזרה: נשלח לפי השעה אצל המשתמש, ולא בשיש�
     todoPushTokens: { far: { d: { token: 'F' } } },
     todoPrefs: { far: { tz: tz10 } },
     todoStats: { users: { far: { last: now - 20 * DAY } } },
-    todoCfg: { winback: { hour: '10:00' } },
+    todoCfg: { winback: { on: true, hour: '10:00' } },
     todo: { users: { far: { tasks: { t: { name: 'משימה' } } } } },
   });
   const admin2 = fakeAdmin({});
@@ -990,4 +990,18 @@ test('החזרה: תצוגה מקדימה מראה מה יישלח ומה השע
   assert.equal(r.body.ok, true);
   assert.equal(admin.sent.length, 1);
   assert.equal(db.store.todoWinback.night.n, 1);
+});
+
+test('החזרה: בלי הגדרה מפורשת – כבוי, לא נשלח כלום', async () => {
+  const DAY = 864e5, now = Date.now();
+  const db = fakeDb({
+    todoPushTokens: { away: { d: { token: 'A' } } },
+    todoStats: { users: { away: { last: now - 30 * DAY } } },
+    todo: { users: { away: { tasks: { t: { name: 'משימה' } } } } },
+  });
+  const admin = fakeAdmin({});
+  const { timers } = load(['taskReminders', 'tasksAccess'], db, admin);
+  await timers.find((x) => x.kind === 'interval' && x.ms === 60000).f();
+  assert.equal(admin.sent.filter((m) => m.data && m.data.taskId === 'winback').length, 0);
+  assert.equal(db.store.todoWinback, undefined);
 });
