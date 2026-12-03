@@ -545,7 +545,7 @@ function register(app, admin, db, express) {
   // שמרני בכוונה: רק למי שאישר התראות, לכל היותר פעמיים בחיים, עם 30 יום בין הודעה להודעה,
   // ומכסה יומית כדי שלא ייצא דיוור. בעל העסק יכול לכבות את זה או לשלוח ידנית מהפאנל.
   //   todoCfg/winback = { on, days, max, gap, ranAt }   todoWinback/<uid> = { at, n, by }
-  const WB_DEFAULT = { on: true, days: 10, max: 2, gap: 30, perRun: 25, hour: '10:00', shabbat: false };
+  const WB_DEFAULT = { on: false, days: 10, max: 2, gap: 30, perRun: 25, hour: '10:00', shabbat: false };  // כבוי כברירת מחדל - נדלק רק מהפאנל
   // יום בשבוע אצל המשתמש (לא אצלנו) - כדי לא לשלוח בשישי-שבת למי שחי לפי זה
   const hourPlus1 = (h) => String(Number(String(h).slice(0, 2)) + 1).padStart(2, '0') + String(h).slice(2);
   const wbCfg = async () => ({ ...WB_DEFAULT, ...((await db.ref('todoCfg/winback').once('value')).val() || {}) });
