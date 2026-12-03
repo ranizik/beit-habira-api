@@ -626,3 +626,89 @@ test('אזור זמן: משימה של לקוח בניו יורק מתוזמנת
   assert.equal(new Date(ilTime('2026-11-03', '10:00')).toISOString(), '2026-11-03T08:00:00.000Z', 'ברירת מחדל: ישראל');
   assert.equal(new Date(ilTime('2026-07-01', '10:00', 'America/Los_Angeles')).toISOString(), '2026-07-01T17:00:00.000Z', 'שעון קיץ');
 });
+
+// ── פניות תמיכה ──
+// הלקוח פותח פנייה, בעל העסק רואה אותה ומשיב, והתשובה חוזרת ללקוח עם התראה.
+test('פניות: לקוח פותח, מנהל רואה ומשיב, הלקוח מקבל', async () => {
+  const db = fakeDb({});
+  const admin = fakeAdmin({ u1: { email: 'dana@example.com', name: 'דנה' } });
+  admin.tokens.u = { uid: 'u1', name: 'דנה', email: 'dana@example.com' };
+  admin.tokens.boss = { uid: 'staff-tasks', gadmin: true };
+  const { call } = load(['taskReminders', 'tasksTickets'], db, admin);
+
+  const open = await call('POST', '/tasks/tickets/open', { token: 'u', body: {
+    text: 'לא מצליחה לחבר את היומן', platform: 'android', version: '2026-12-03a',
+    diag: ['תקלה סנכרון ליומן — לא מחובר'] } });
+  assert.equal(open.body.ok, true);
+  const id = open.body.id;
+  assert.ok(id, 'לא חזר מזהה פנייה');
+
+  // המנהל רואה אותה, עם מי פנה ועם מה שהבדיקה מצאה
+  const list = await call('POST', '/tasks/tickets/list', { token: 'boss', body: {} });
+  assert.equal(list.body.tickets.length, 1);
+  const t = list.body.tickets[0];
+  assert.equal(t.uid, 'u1');
+  assert.equal(t.email, 'dana@example.com');
+  assert.equal(t.unreadAdmin, true, 'הפנייה לא סומנה כממתינה לתשובה');
+  assert.equal(t.msgs[0].text, 'לא מצליחה לחבר את היומן');
+  assert.match(t.diag[0], /יומן/);
+
+  // משתמש אחר לא יכול לראות פניות
+  const notBoss = await call('POST', '/tasks/tickets/list', { token: 'u', body: {} });
+  assert.equal(notBoss.status, 401, 'משתמש רגיל קיבל גישה לרשימת הפניות');
+
+  // תשובת המנהל
+  const rep = await call('POST', '/tasks/tickets/reply', { token: 'boss', body: { uid: 'u1', id, text: 'תיכנסי ל-📅 ותאשרי' } });
+  assert.equal(rep.body.ok, true);
+  const mine = await call('POST', '/tasks/tickets/mine', { token: 'u', body: {} });
+  const mt = mine.body.tickets[0];
+  assert.equal(mt.msgs.length, 2);
+  assert.equal(mt.msgs[1].from, 'admin');
+  assert.equal(mt.unreadUser, true, 'הלקוח לא סומן שיש לו תשובה');
+
+  // קריאת התשובה מורידה את הסימון, וסגירה סוגרת
+  await call('POST', '/tasks/tickets/seen', { token: 'u', body: { id } });
+  assert.equal(db.store.todoTickets.u1[id].unreadUser, false);
+  await call('POST', '/tasks/tickets/close', { token: 'boss', body: { uid: 'u1', id } });
+  assert.equal(db.store.todoTickets.u1[id].status, 'closed');
+});
+
+test('פניות: לקוח לא יכול לכתוב בפנייה של מישהו אחר', async () => {
+  const db = fakeDb({});
+  const admin = fakeAdmin({ u1: {}, u2: {} });
+  admin.tokens.a = { uid: 'u1' };
+  admin.tokens.b = { uid: 'u2' };
+  const { call } = load(['taskReminders', 'tasksTickets'], db, admin);
+  const o = await call('POST', '/tasks/tickets/open', { token: 'a', body: { text: 'פנייה פרטית' } });
+  const id = o.body.id;
+  // u2 מנסה להשיב ולציין uid אחר - בלי הרשאת מנהל זה נכתב אצלו, לא אצל u1
+  const r = await call('POST', '/tasks/tickets/reply', { token: 'b', body: { uid: 'u1', id, text: 'חדירה' } });
+  assert.equal(r.status, 404, 'פנייה של משתמש אחר נפתחה בטעות');
+  assert.equal(Object.values(db.store.todoTickets.u1[id].msgs).length, 1, 'נוספה הודעה לפנייה של מישהו אחר');
+});
+
+test('דיווח תקלה אוטומטי: נשמר, ולא מוצף', async () => {
+  const db = fakeDb({});
+  const admin = fakeAdmin({ u1: { email: 'x@y.z' } });
+  admin.tokens.u = { uid: 'u1' };
+  admin.tokens.boss = { uid: 'staff-tasks', gadmin: true };
+  const { call } = load(['taskReminders', 'tasksTickets'], db, admin);
+
+  await call('POST', '/tasks/diag', { token: 'u', body: { items: ['המיקרופון לא נפתח'], platform: 'iphone' } });
+  assert.equal(db.store.todoDiag.u1.items[0], 'המיקרופון לא נפתח');
+  const at1 = db.store.todoDiag.u1.at;
+
+  // אותו דיווח שוב מיד - לא נכתב מחדש
+  const again = await call('POST', '/tasks/diag', { token: 'u', body: { items: ['המיקרופון לא נפתח'] } });
+  assert.equal(again.body.skipped, 'recent');
+  assert.equal(db.store.todoDiag.u1.at, at1);
+
+  // תקלה אחרת כן נכתבת
+  await call('POST', '/tasks/diag', { token: 'u', body: { items: ['ההתראות חסומות'] } });
+  assert.equal(db.store.todoDiag.u1.items[0], 'ההתראות חסומות');
+
+  // והמנהל רואה את זה
+  const list = await call('POST', '/tasks/tickets/list', { token: 'boss', body: {} });
+  assert.equal(list.body.diag.length, 1);
+  assert.equal(list.body.diag[0].uid, 'u1');
+});
