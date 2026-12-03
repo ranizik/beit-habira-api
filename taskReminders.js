@@ -11,6 +11,8 @@ const SAFE = /^[-_A-Za-z0-9]{1,128}$/;
 const MAX_LATE_MS = 6 * 60 * 60 * 1000; // לא שולחים תזכורת שאיחרה ביותר מ-6 שעות (למשל אחרי השבתה ארוכה)
 
 // אזור זמן תקין (למשל America/New_York) או null
+// שישי-שבת אצל המשתמש (לא אצלנו) - אין שליחה אוטומטית ביום מנוחה, אלא אם אישרו
+const restDay = (ts, z, allow) => !allow && ['Fri', 'Sat'].includes(new Intl.DateTimeFormat('en-US', { timeZone: validTz(z) || TZ, weekday: 'short' }).format(new Date(ts)));
 const validTz = (z) => { if (!z || typeof z !== 'string' || z.length > 64) return null; try { new Intl.DateTimeFormat('en-US', { timeZone: z }); return z; } catch (e) { return null; } };
 // שעה מקומית באזור הזמן (ברירת מחדל: ישראל) -> זמן אמיתי (UTC ms), כולל שעון קיץ/חורף
 function ilTime(dateStr, timeStr, zone) {
@@ -543,7 +545,9 @@ function register(app, admin, db, express) {
   // שמרני בכוונה: רק למי שאישר התראות, לכל היותר פעמיים בחיים, עם 30 יום בין הודעה להודעה,
   // ומכסה יומית כדי שלא ייצא דיוור. בעל העסק יכול לכבות את זה או לשלוח ידנית מהפאנל.
   //   todoCfg/winback = { on, days, max, gap, ranAt }   todoWinback/<uid> = { at, n, by }
-  const WB_DEFAULT = { on: true, days: 10, max: 2, gap: 30, perRun: 25, hour: '10:00' };
+  const WB_DEFAULT = { on: true, days: 10, max: 2, gap: 30, perRun: 25, hour: '10:00', shabbat: false };
+  // יום בשבוע אצל המשתמש (לא אצלנו) - כדי לא לשלוח בשישי-שבת למי שחי לפי זה
+  const hourPlus1 = (h) => String(Number(String(h).slice(0, 2)) + 1).padStart(2, '0') + String(h).slice(2);
   const wbCfg = async () => ({ ...WB_DEFAULT, ...((await db.ref('todoCfg/winback').once('value')).val() || {}) });
 
   // כמה משימות פתוחות יש למשתמש, ושמות הראשונות (לשורה בהודעה)
@@ -571,16 +575,20 @@ function register(app, admin, db, express) {
     }
     return sent;
   }
+  // הסריקה רצה פעם בשעה, והשליחה לכל אדם נעשית לפי השעה *אצלו*: מי שנמצא בחו"ל
+  // יקבל ב-10:00 המקומיות שלו ולא באמצע הלילה. שישי-שבת מדלגים (אפשר לשנות בהגדרות).
   async function winback(now, owner, users, shared, blocked) {
     const cfg = await wbCfg();
     if (!cfg.on) return;
     const { date, hm } = ilDateHm(now, TZ);
-    if (cfg.ranAt === date || hm < (cfg.hour || '10:00')) return;
-    await db.ref('todoCfg/winback/ranAt').set(date); // פעם ביום, גם אם משהו ייפול באמצע
+    const slot = date + 'T' + hm.slice(0, 2);
+    if (cfg.ranAt === slot) return;
+    await db.ref('todoCfg/winback/ranAt').set(slot); // פעם בשעה, גם אם משהו ייפול באמצע
     const [stats, wb] = await Promise.all([
       db.ref('todoStats/users').once('value').then((s) => s.val() || {}),
       db.ref('todoWinback').once('value').then((s) => s.val() || {}),
     ]);
+    const from = cfg.hour || '10:00', to = hourPlus1(from);
     const cand = new Set(Object.keys(users || {}));
     Object.values(shared || {}).forEach((l) => Object.keys((l && l.members) || {}).forEach((u) => cand.add(u)));
     let n = 0;
@@ -592,6 +600,10 @@ function register(app, admin, db, express) {
       const w = wb[uid] || {};
       if ((Number(w.n) || 0) >= cfg.max) continue;                          // כבר קיבל מספיק
       if (w.at && now - w.at < cfg.gap * 864e5) continue;                   // לא יותר מדי קרוב
+      const utz = (await userTz(uid)) || TZ;
+      const uhm = ilDateHm(now, utz).hm;
+      if (uhm < from || uhm >= to) continue;                                // אצלו עדיין לא השעה
+      if (restDay(now, utz, cfg.shabbat)) continue;
       if (await wbSend(uid, owner, users, shared, 'auto')) n++;
     }
     if (n) console.log('winback: נשלחו ' + n + ' תזכורות');
@@ -624,6 +636,7 @@ function register(app, admin, db, express) {
       const upd = {};
       if (b.on !== undefined) upd.on = !!b.on;
       if ([7, 10, 14, 21, 30].includes(Number(b.days))) upd.days = Number(b.days);
+      if (b.shabbat !== undefined) upd.shabbat = !!b.shabbat;
       if (Object.keys(upd).length) await db.ref('todoCfg/winback').update(upd);
       res.json({ ok: true, ...(await wbCfg()) });
     } catch (err) {
@@ -671,4 +684,4 @@ function register(app, admin, db, express) {
   console.log('⏰ תזכורות משימות פעילות');
 }
 
-module.exports = { register, ilTime, validTz, health };
+module.exports = { register, ilTime, validTz, restDay, health };
