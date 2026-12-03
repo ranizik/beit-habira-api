@@ -343,7 +343,7 @@ function register(app, admin, db, express) {
   //   mode/every/max - נודניק: משימה עם שעה שלא בוצעה מזכירה שוב כל X דקות, עד Y פעמים (ברירת מחדל: כבוי)
   //   calAlert       - צלצול גם מאירוע היומן (Google/סמסונג). כבוי = תזכורת רק מתכל׳ס, בלי כפילויות
   // בהתראה: כפתורי "✅ בוצע" ו"⏰ עוד 30 דק׳" - עובדים בלי לפתוח את האפליקציה (טוקן חתום למשימה)
-  const NAG_DEFAULT = { mode: 'off', every: 30, max: 3, eve: true, eveTime: '20:00', at: true, before: [], calAlert: false };
+  const NAG_DEFAULT = { mode: 'off', every: 30, max: 3, eve: true, eveTime: '20:00', at: true, before: [], calAlert: false, am: true, amTime: '08:00' };
   const BEFORE_OPTS = [10, 15, 30, 60, 120, 1440], EVERY_OPTS = [5, 10, 15, 30, 60, 120], MAX_OPTS = [1, 2, 3, 5, 10, 0];
   const NAG_WINDOW_MS = 24 * 3600 * 1000, NAG_MAX = 120;
   const crypto = require('crypto');
@@ -373,6 +373,8 @@ function register(app, admin, db, express) {
       if (b.eve !== undefined) upd.eve = !!b.eve;
       if (/^([01]\d|2[0-3]):[0-5]\d$/.test(String(b.eveTime || ''))) upd.eveTime = b.eveTime;
       if (b.at !== undefined) upd.at = !!b.at;
+      if (b.am !== undefined) upd.am = !!b.am;
+      if (/^([01]\d|2[0-3]):[0-5]\d$/.test(String(b.amTime || ''))) upd.amTime = b.amTime;
       if (Array.isArray(b.before)) upd.before = [...new Set(b.before.map(Number).filter((m) => BEFORE_OPTS.includes(m)))].slice(0, 3);
       if (b.calAlert !== undefined) upd.calAlert = !!b.calAlert;
       const prev = (await ref.once('value')).val() || {};
@@ -471,6 +473,57 @@ function register(app, admin, db, express) {
     }
   }
 
+  // ---------- סיכום בוקר ----------
+  // התראה אחת בבוקר עם המשימות של היום. נשלחת רק למי שיש לו משימות היום (או באיחור),
+  // רק פעם ביום (todoNag/<uid>/amAt = התאריך שכבר נשלח), ורק בחלון של שעתיים מהשעה שנבחרה –
+  // כדי שאחרי השבתה ארוכה לא תגיע "בוקר טוב" בצהריים. אין כאן שום קריאה נוספת למסד:
+  // המשימות כבר נקראו ב-tick.
+  const AM_WINDOW_MS = 2 * 3600 * 1000;
+  const ilDateHm = (ts, z) => {
+    const p = Object.fromEntries(new Intl.DateTimeFormat('en-CA', { timeZone: validTz(z) || TZ, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
+      .formatToParts(new Date(ts)).map((x) => [x.type, x.value]));
+    return { date: `${p.year}-${p.month}-${p.day}`, hm: `${p.hour}:${p.minute}` };
+  };
+  async function morningDigest(now, owner, users, shared, blocked, nagCfg) {
+    const mine = {}; // uid -> [task]
+    const put = (uid, t) => { if (SAFE.test(String(uid || '')) && !blocked.has(uid)) (mine[uid] = mine[uid] || []).push(t); };
+    const open = (t) => t && !t.done && t.date;
+    Object.values(owner || {}).forEach((t) => { if (open(t)) put('staff-tasks', t); });
+    Object.entries(users || {}).forEach(([uid, u]) => Object.values((u && u.tasks) || {}).forEach((t) => { if (open(t)) put(uid, t); }));
+    Object.values(shared || {}).forEach((l) => {
+      if (!l || !l.tasks) return;
+      const members = Object.keys(l.members || {});
+      const pre = '[' + (l.name || 'משותף') + '] ';
+      Object.values(l.tasks).forEach((t) => {
+        if (!open(t)) return;
+        const to = t.who && t.who.uid && members.includes(t.who.uid) ? [t.who.uid] : members;
+        to.forEach((u) => put(u, { ...t, name: pre + t.name }));
+      });
+    });
+
+    for (const [uid, tasks] of Object.entries(mine)) {
+      const cfg = { ...NAG_DEFAULT, ...((nagCfg || {})[uid] || {}) };
+      if (!cfg.am) continue;
+      const tz = (await userTz(uid)) || TZ;
+      const { date, hm } = ilDateHm(now, tz);
+      if (cfg.amAt === date) continue;
+      const at = ilTime(date, cfg.amTime || '08:00', tz);
+      if (!(now >= at && now - at < AM_WINDOW_MS)) continue;
+      await db.ref(`todoNag/${uid}/amAt`).set(date); // קודם מסמנים – כדי שתקלה בשליחה לא תייצר כפילות
+      const today = tasks.filter((t) => t.date === date);
+      const late = tasks.filter((t) => t.date < date);
+      if (!today.length && !late.length) continue;
+      const names = today.concat(late).slice(0, 3).map((t) => U(String(t.name || '').slice(0, 60))).join(' · ');
+      const extra = today.length + late.length - Math.min(3, today.length + late.length);
+      const title = today.length
+        ? '☀️ בוקר טוב – ' + today.length + (today.length === 1 ? ' משימה להיום' : ' משימות להיום')
+        : '☀️ בוקר טוב – ' + late.length + (late.length === 1 ? ' משימה באיחור' : ' משימות באיחור');
+      const body = names + (extra > 0 ? ' ועוד ' + extra : '')
+        + (today.length && late.length ? ' · ' + late.length + ' מהימים הקודמים' : '');
+      await sendToUser(uid, title, body, 'morning-' + date);
+    }
+  }
+
   let running = false;
   async function tick() {
     if (running) return;
@@ -492,6 +545,7 @@ function register(app, admin, db, express) {
         const members = Object.keys(l.members || {}).filter((m) => SAFE.test(m) && !blocked.has(m));
         if (members.length) await checkUser(members, `todo/shared/${listId}/tasks`, l.tasks, now, '[' + (l.name || 'משותף') + '] ', nagCfg);
       }
+      await morningDigest(now, owner, users, shared, blocked, nagCfg).catch((e) => console.error('morning digest:', e.message));
       // מדידת גודל - כמה נתונים נקראים בכל בדיקה (כל דקה) וכמה משתמשים יש. tasksHealth מתריע כשמתקרבים למכסת Firebase
       health.readBytes = JSON.stringify(nagCfg).length + JSON.stringify(owner || {}).length + JSON.stringify(users).length + JSON.stringify(shared).length;
       health.userCount = Object.keys(users).length;

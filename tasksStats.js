@@ -220,6 +220,59 @@ function register(app, admin, db, express) {
             tasksPerActiveDay: actTask ? Math.round((perUser.reduce((a, u) => a + u.total14, 0) / actTask) * 10) / 10 : 0,
           } };
         })(),
+        // ---------- החזרה ונטישה ----------
+        // המספרים הקיימים אומרים כמה נכנסו; זה אומר מי לא חזר, ומתי מפסיקים.
+        // יום פעיל = נכנס לאפליקציה או הוסיף משימה. אין כאן קריאה נוספת למסד - הכול מהנתונים שכבר נקראו.
+        retention: (() => {
+          const dayMs = (d) => Date.parse(d + 'T00:00:00Z');
+          const between = (a, b) => Math.round((dayMs(b) - dayMs(a)) / DAY);
+          const today = ilDay(now);
+          // ימי פעילות לכל משתמש (כניסות + ימים שבהם נוצרו משימות שקיימות עד היום)
+          const actDays = {};
+          Object.entries(daily).forEach(([k, dd]) => Object.keys((dd && dd.active) || {}).forEach((u) => { (actDays[u] = actDays[u] || new Set()).add(k); }));
+          Object.entries(createdBy).forEach(([u, m]) => Object.keys(m).forEach((k) => { (actDays[u] = actDays[u] || new Set()).add(k); }));
+
+          const rows = users.map((u) => {
+            const first = u.first ? ilDay(u.first) : null;
+            const days = [...(actDays[u.uid] || new Set())].sort();
+            const after = first ? days.filter((d) => d > first) : days;
+            const last = days[days.length - 1] || (u.s.last ? ilDay(u.s.last) : null);
+            const tasks = Object.values(createdBy[u.uid] || {}).reduce((a, b) => a + b, 0);
+            return { uid: u.uid, name: names[u.uid] || '', first, firstTs: u.first || null, days: days.length,
+              returned: after.length > 0, last, quiet: last ? between(last, today) : null,
+              age: first ? between(first, today) : null, tasks };
+          });
+
+          // עוגנים: מי נרשם בשבוע X - כמה מהם עדיין היו פעילים בשבוע שאחריו, אחריו וכו'
+          const cohorts = [];
+          for (let w = 7; w >= 0; w--) {
+            const from = ilDay(now - (w * 7 + 6) * DAY), to = ilDay(now - w * 7 * DAY);
+            const grp = rows.filter((r) => r.first && r.first >= from && r.first <= to);
+            if (!grp.length) continue;
+            const alive = (n) => {
+              const ready = grp.filter((r) => r.age >= n * 7); // רק מי שכבר עברו מאז הרשמתו n שבועות
+              if (!ready.length) return null;
+              const kept = ready.filter((r) => [...(actDays[r.uid] || new Set())].some((d) => { const k = between(r.first, d); return k >= n * 7 && k < (n + 1) * 7; }));
+              return { of: ready.length, n: kept.length, pct: Math.round((kept.length / ready.length) * 100) };
+            };
+            cohorts.push({ week: from, users: grp.length, w1: alive(1), w2: alive(2), w4: alive(4) });
+          }
+
+          const old = rows.filter((r) => r.age !== null && r.age >= 3); // מי שנרשם לפני 3 ימים ומעלה
+          return {
+            cohorts,
+            oneAndDone: old.filter((r) => !r.returned).length,     // נרשם ולא חזר אף פעם
+            noTask: old.filter((r) => !r.tasks).length,            // נרשם ולא הוסיף משימה
+            core: rows.filter((r) => r.quiet !== null && r.quiet <= 7 && r.days >= 5).length, // נאמנים
+            atRisk: rows.filter((r) => r.days >= 3 && r.quiet > 7 && r.quiet <= 30).length,
+            lost: rows.filter((r) => r.quiet !== null && r.quiet > 30).length,
+            // מי שווה טלפון: היה פעיל באמת ונעלם, או נרשם ולא התחיל
+            watch: rows.filter((r) => (r.days >= 3 && r.quiet > 7 && r.quiet <= 45) || (r.age >= 3 && r.age <= 30 && !r.tasks))
+              .sort((a, b) => (b.days - a.days) || ((a.quiet || 0) - (b.quiet || 0)))
+              .slice(0, 20)
+              .map((r) => ({ uid: r.uid, name: r.name, days: r.days, tasks: r.tasks, quiet: r.quiet, age: r.age })),
+          };
+        })(),
         // מי נכנס ומתי - 14 הימים האחרונים (at = שעת הכניסה האחרונה באותו יום; נתונים ישנים בלי שעה)
         activity: (() => {
           const out = [];

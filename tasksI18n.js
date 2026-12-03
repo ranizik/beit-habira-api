@@ -9,6 +9,12 @@ const MARK = '⁣';
 const U = (s) => MARK + String(s == null ? '' : s).replace(new RegExp(MARK, 'g'), '') + MARK;
 // [עברית, en, ar, ru, fr, es]
 const P = [
+  [' משימות באיחור', ' overdue tasks', ' مهام متأخرة', ' просроченных задач', ' tâches en retard', ' tareas atrasadas'],
+  [' משימה באיחור', ' overdue task', ' مهمة متأخرة', ' просроченная задача', ' tâche en retard', ' tarea atrasada'],
+  [' מהימים הקודמים', ' from earlier days', ' من أيام سابقة', ' с прошлых дней', ' des jours précédents', ' de días anteriores'],
+  [' משימות להיום', ' tasks for today', ' مهام لليوم', ' задач на сегодня', ' tâches pour aujourd\'hui', ' tareas para hoy'],
+  [' משימה להיום', ' task for today', ' مهمة لليوم', ' задача на сегодня', ' tâche pour aujourd\'hui', ' tarea para hoy'],
+  ['☀️ בוקר טוב – ', '☀️ Good morning – ', '☀️ صباح الخير – ', '☀️ Доброе утро — ', '☀️ Bonjour – ', '☀️ Buenos días – '],
   [' ניסה/תה להצטרף, אבל הגעת ל-', ' tried to join, but you reached ', ' حاول/ت الانضمام، لكنك وصلت إلى ', ' пытается присоединиться, но достигнут лимит: ', ' a essayé de rejoindre, mais vous avez atteint ', ' intentó unirse, pero llegaste a '],
   [' משתתפים. אפשר להוסיף מקומות – פנה/י לתכל׳ס', ' participants. To add places – contact Tachles', ' مشاركين. لإضافة أماكن – تواصل مع Tachles', ' участников. Чтобы добавить места — напишите в Tachles', ' participants. Pour ajouter des places – contactez Tachles', ' participantes. Para añadir plazas – contacta con Tachles'],
   [' צירף/ה אותך. אפשר לצאת מהרשימה בכל רגע.', ' added you. You can leave the list at any time.', ' أضافك. يمكنك مغادرة القائمة في أي وقت.', ' добавил(а) вас. Вы можете выйти из списка в любой момент.', ' vous a ajouté. Vous pouvez quitter la liste à tout moment.', ' te añadió. Puedes salir de la lista cuando quieras.'],
