@@ -961,3 +961,33 @@ test('החזרה: שישי ושבת מדולגים, לפי היום אצל המ�
   assert.equal(restDay(thuEve, 'Asia/Jerusalem', false), false);
   assert.equal(restDay(thuEve, 'Asia/Tokyo', false), true);
 });
+
+test('החזרה: תצוגה מקדימה מראה מה יישלח ומה השעה אצלו – בלי לשלוח', async () => {
+  const DAY = 864e5, now = Date.now();
+  const hNow = Number(new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', hourCycle: 'h23', hour: '2-digit' }).format(new Date()));
+  const zone = (want) => 'Etc/GMT' + (((want - hNow) % 24 + 24) % 24 > 12 ? '+' + (24 - (((want - hNow) % 24 + 24) % 24)) : '-' + (((want - hNow) % 24 + 24) % 24));
+  const db = fakeDb({
+    todoPushTokens: { night: { d: { token: 'N' } } },
+    todoPrefs: { night: { tz: zone(2) } },           // אצלו עכשיו 02:00
+    todoStats: { users: { night: { last: now - 20 * DAY } } },
+    todo: { users: { night: { tasks: { t1: { name: 'לשלם לספק' }, t2: { name: 'להזמין קולה' }, t3: { name: 'ישן', done: true } } } } },
+  });
+  const admin = fakeAdmin({});
+  admin.tokens.r = OWNER;
+  const { call } = load(['taskReminders', 'tasksAccess'], db, admin);
+
+  const p = await call('POST', '/tasks/winback/send', { token: 'r', body: { uid: 'night', preview: true } });
+  assert.equal(p.body.ok, true);
+  assert.equal(p.body.preview.title, 'תכל׳ס · 2 משימות מחכות לך');
+  assert.ok(p.body.preview.body.includes('לשלם לספק'));
+  assert.equal(p.body.preview.hm.slice(0, 2), '02', 'השעה אצלו, לא אצלנו');
+  assert.equal(p.body.preview.night, true, 'מסמן שזו שעת לילה אצלו');
+  assert.equal(admin.sent.length, 0, 'תצוגה מקדימה לא שולחת כלום');
+  assert.equal(db.store.todoWinback, undefined, 'ולא נרשמת כשליחה');
+
+  // ורק אחרי אישור – נשלח באמת
+  const r = await call('POST', '/tasks/winback/send', { token: 'r', body: { uid: 'night' } });
+  assert.equal(r.body.ok, true);
+  assert.equal(admin.sent.length, 1);
+  assert.equal(db.store.todoWinback.night.n, 1);
+});
