@@ -562,12 +562,18 @@ function register(app, admin, db, express) {
     });
     return out;
   }
-  async function wbSend(uid, owner, users, shared, by) {
+  function wbCompose(uid, owner, users, shared) {
     const open = wbOpenTasks(uid, owner, users, shared);
-    const title = open.length ? 'תכל׳ס · ' + open.length + (open.length === 1 ? ' משימה מחכה לך' : ' משימות מחכות לך') : 'תכל׳ס מחכה לך';
-    const body = open.length
-      ? open.slice(0, 2).map((n) => U(n.slice(0, 60))).join(' · ') + (open.length > 2 ? ' ועוד ' + (open.length - 2) : '')
-      : 'לוחצים על המיקרופון, אומרים משפט אחד – והמשימה נרשמת';
+    return {
+      open: open.length,
+      title: open.length ? 'תכל׳ס · ' + open.length + (open.length === 1 ? ' משימה מחכה לך' : ' משימות מחכות לך') : 'תכל׳ס מחכה לך',
+      body: open.length
+        ? open.slice(0, 2).map((n) => U(n.slice(0, 60))).join(' · ') + (open.length > 2 ? ' ועוד ' + (open.length - 2) : '')
+        : 'לוחצים על המיקרופון, אומרים משפט אחד – והמשימה נרשמת',
+    };
+  }
+  async function wbSend(uid, owner, users, shared, by) {
+    const { title, body } = wbCompose(uid, owner, users, shared);
     const sent = await sendToUser(uid, title, body, 'winback');
     if (sent) {
       const prev = (await db.ref('todoWinback/' + uid).once('value')).val() || {};
@@ -620,6 +626,15 @@ function register(app, admin, db, express) {
         db.ref('todo/users').once('value').then((s) => s.val() || {}),
         db.ref('todo/shared').once('value').then((s) => s.val() || {}),
       ]);
+      // תצוגה מקדימה: מראים בדיוק מה יישלח, ובאיזו שעה זה אצלו - בלי לשלוח כלום
+      if ((req.body || {}).preview) {
+        const tz = (await userTz(uid)) || TZ;
+        const { hm } = ilDateHm(Date.now(), tz);
+        const h = Number(hm.slice(0, 2));
+        const msg = wbCompose(uid, owner, users, shared);
+        const lang = await userLang(uid);
+        return res.json({ ok: true, preview: { title: tr(lang, msg.title), body: tr(lang, msg.body), open: msg.open, hm, night: h >= 22 || h < 7, rest: restDay(Date.now(), tz, false) } });
+      }
       const sent = await wbSend(uid, owner, users, shared, 'manual');
       res.json({ ok: !!sent, sent, error: sent ? undefined : 'אין לו התראות מופעלות' });
     } catch (err) {
