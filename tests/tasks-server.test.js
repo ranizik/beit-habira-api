@@ -712,3 +712,105 @@ test('דיווח תקלה אוטומטי: נשמר, ולא מוצף', async () =
   assert.equal(list.body.diag.length, 1);
   assert.equal(list.body.diag[0].uid, 'u1');
 });
+
+// ---------- סיכום בוקר ----------
+test('סיכום בוקר: התראה אחת ביום עם משימות היום, לא פעמיים, ולא למי שכיבה', async () => {
+  const today = ilAgo(0).date, now = ilAgo(0).time;
+  const yest = new Date(Date.parse(today + 'T00:00:00Z') - 864e5).toISOString().slice(0, 10);
+  const db = fakeDb({
+    todoPushTokens: { u1: { d: { token: 'A' } }, u2: { d: { token: 'B' } }, u3: { d: { token: 'C' } } },
+    todoNag: { u1: { amTime: now }, u2: { amTime: now, am: false }, u3: { amTime: now } },
+    todo: {
+      users: {
+        u1: { tasks: { t1: { name: 'להזמין קולה', date: today }, t2: { name: 'לשלם לספק', date: yest }, t3: { name: 'בוצע', date: today, done: true } } },
+        u2: { tasks: { t1: { name: 'משהו', date: today } } },
+        u3: { tasks: { t1: { name: 'מחרתיים', date: ilAgo(-2 * 1440).date } } },
+      },
+    },
+  });
+  const admin = fakeAdmin({});
+  const { timers } = load(['taskReminders', 'tasksAccess'], db, admin);
+  const tick = timers.find((x) => x.kind === 'interval' && x.ms === 60000).f;
+
+  await tick();
+  const am = () => admin.sent.filter((m) => m.title.startsWith('☀️'));
+  assert.equal(am().length, 1, 'רק משתמש אחד מקבל סיכום בוקר');
+  assert.equal(am()[0].tokens[0], 'A');
+  assert.ok(am()[0].title.includes('1 משימה להיום'), am()[0].title);
+  assert.ok(am()[0].body.includes('להזמין קולה'), am()[0].body);
+  assert.ok(am()[0].body.includes('1 מהימים הקודמים'), 'סופר גם משימות באיחור');
+  assert.ok(!am()[0].body.includes('בוצע'), 'משימה שבוצעה לא נספרת');
+  assert.equal(db.store.todoNag.u1.amAt, today);
+  // u3 יש לו רק משימה עתידית - מסומן ליום הזה בלי התראה
+  assert.equal(db.store.todoNag.u3.amAt, today);
+
+  admin.sent.length = 0;
+  await tick();
+  assert.equal(am().length, 0, 'לא נשלח פעמיים באותו יום');
+});
+
+test('סיכום בוקר: מחוץ לחלון השעתיים לא נשלח', async () => {
+  const today = ilAgo(0).date;
+  const db = fakeDb({
+    todoPushTokens: { u1: { d: { token: 'A' } } },
+    todoNag: { u1: { amTime: ilAgo(5 * 60).time } }, // השעה שנבחרה עברה לפני 5 שעות
+    todo: { users: { u1: { tasks: { t1: { name: 'משימה', date: today } } } } },
+  });
+  const admin = fakeAdmin({});
+  const { timers } = load(['taskReminders', 'tasksAccess'], db, admin);
+  await timers.find((x) => x.kind === 'interval' && x.ms === 60000).f();
+  assert.equal(admin.sent.filter((m) => m.title.startsWith('☀️')).length, 0);
+  assert.equal((db.store.todoNag.u1 || {}).amAt, undefined, 'גם לא מסומן כנשלח');
+});
+
+test('סיכום בוקר: משימה ברשימה משותפת מגיעה רק למי שהיא באחריותו', async () => {
+  const today = ilAgo(0).date, now = ilAgo(0).time;
+  const db = fakeDb({
+    todoPushTokens: { a1: { d: { token: 'A' } }, b2: { d: { token: 'B' } } },
+    todoNag: { a1: { amTime: now }, b2: { amTime: now } },
+    todo: {
+      shared: { L1: { name: 'הבית', members: { a1: { name: 'רני' }, b2: { name: 'נוגה' } },
+        tasks: { t1: { name: 'לקנות חלב', date: today, who: { uid: 'b2', name: 'נוגה' } } } } },
+    },
+  });
+  const admin = fakeAdmin({});
+  const { timers } = load(['taskReminders', 'tasksAccess'], db, admin);
+  await timers.find((x) => x.kind === 'interval' && x.ms === 60000).f();
+  const am = admin.sent.filter((m) => m.title.startsWith('☀️'));
+  assert.equal(am.length, 1);
+  assert.equal(am[0].tokens[0], 'B');
+  assert.ok(am[0].body.includes('[הבית] לקנות חלב'), am[0].body);
+});
+
+// ---------- החזרה ונטישה ----------
+test('נתונים: דוח החזרה מזהה מי נרשם ולא חזר, מי נעלם ומי נאמן', async () => {
+  const DAY = 864e5, now = Date.now();
+  const day = (i) => new Date(now - i * DAY).toLocaleDateString('en-CA', { timeZone: 'Asia/Jerusalem' });
+  const daily = {};
+  const mark = (i, uid) => { (daily[day(i)] = daily[day(i)] || { active: {} }).active[uid] = now - i * DAY; };
+  // loyal: נכנס כל יום בשבוע האחרון. ghost: רק ביום ההרשמה. gone: היה פעיל ונעלם לפני 20 יום
+  for (let i = 0; i <= 6; i++) mark(i, 'loyal');
+  mark(10, 'ghost');
+  for (let i = 20; i <= 24; i++) mark(i, 'gone');
+  const db = fakeDb({
+    todoStats: { daily, users: { loyal: { last: now }, ghost: { last: now - 10 * DAY }, gone: { last: now - 20 * DAY } } },
+    todo: { users: { loyal: { tasks: { t: { name: 'x', created: now } } }, ghost: { tasks: {} }, gone: { tasks: { t: { name: 'y', created: now - 22 * DAY } } } } },
+  });
+  const admin = fakeAdmin({
+    loyal: { created: now - 30 * DAY, name: 'נאמן', email: 'l@x.com' },
+    ghost: { created: now - 10 * DAY, name: 'רפאים', email: 'g@x.com' },
+    gone: { created: now - 25 * DAY, name: 'נעלם', email: 'z@x.com' },
+  });
+  admin.tokens.r = OWNER;
+  const { call } = load(['tasksStats', 'tasksAccess'], db, admin);
+  const r = await call('POST', '/tasks/stats/summary', { token: 'r', body: {} });
+  const ret = r.body.retention;
+  assert.ok(ret, 'יש בלוק retention');
+  assert.equal(ret.oneAndDone, 1, 'אחד נרשם ולא חזר');
+  assert.equal(ret.noTask, 1, 'אחד לא הוסיף משימה');
+  assert.equal(ret.core, 1, 'אחד נאמן');
+  assert.equal(ret.lost, 0);
+  assert.equal(ret.atRisk, 1, 'מי שהיה פעיל ונעלם לפני 20 יום');
+  assert.ok(ret.watch.some((w) => w.uid === 'gone'), 'מי שנעלם מופיע ברשימה לטיפול');
+  assert.ok(Array.isArray(ret.cohorts));
+});
