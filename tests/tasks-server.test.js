@@ -714,7 +714,7 @@ test('דיווח תקלה אוטומטי: נשמר, ולא מוצף', async () =
 });
 
 // ---------- סיכום בוקר ----------
-test('סיכום בוקר: התראה אחת ביום עם משימות היום, לא פעמיים, ולא למי שכיבה', async () => {
+test('תכל׳סת היום: התראה אחת ביום עם משימות היום, לא פעמיים, ולא למי שכיבה', async () => {
   const today = ilAgo(0).date, now = ilAgo(0).time;
   const yest = new Date(Date.parse(today + 'T00:00:00Z') - 864e5).toISOString().slice(0, 10);
   const db = fakeDb({
@@ -733,10 +733,11 @@ test('סיכום בוקר: התראה אחת ביום עם משימות היום
   const tick = timers.find((x) => x.kind === 'interval' && x.ms === 60000).f;
 
   await tick();
-  const am = () => admin.sent.filter((m) => m.title.startsWith('☀️'));
+  const am = () => admin.sent.filter((m) => m.title.startsWith('תכל׳סת היום'));
   assert.equal(am().length, 1, 'רק משתמש אחד מקבל סיכום בוקר');
   assert.equal(am()[0].tokens[0], 'A');
-  assert.ok(am()[0].title.includes('1 משימה להיום'), am()[0].title);
+  assert.equal(am()[0].title, 'תכל׳סת היום · אחת ודי', am()[0].title);
+  assert.ok(am()[0].body.startsWith('לשלם לספק'), 'מה שבאיחור מופיע ראשון: ' + am()[0].body);
   assert.ok(am()[0].body.includes('להזמין קולה'), am()[0].body);
   assert.ok(am()[0].body.includes('1 מהימים הקודמים'), 'סופר גם משימות באיחור');
   assert.ok(!am()[0].body.includes('בוצע'), 'משימה שבוצעה לא נספרת');
@@ -749,7 +750,7 @@ test('סיכום בוקר: התראה אחת ביום עם משימות היום
   assert.equal(am().length, 0, 'לא נשלח פעמיים באותו יום');
 });
 
-test('סיכום בוקר: מחוץ לחלון השעתיים לא נשלח', async () => {
+test('תכל׳סת היום: מחוץ לחלון השעתיים לא נשלח', async () => {
   const today = ilAgo(0).date;
   const db = fakeDb({
     todoPushTokens: { u1: { d: { token: 'A' } } },
@@ -759,11 +760,11 @@ test('סיכום בוקר: מחוץ לחלון השעתיים לא נשלח', as
   const admin = fakeAdmin({});
   const { timers } = load(['taskReminders', 'tasksAccess'], db, admin);
   await timers.find((x) => x.kind === 'interval' && x.ms === 60000).f();
-  assert.equal(admin.sent.filter((m) => m.title.startsWith('☀️')).length, 0);
+  assert.equal(admin.sent.filter((m) => m.title.startsWith('תכל׳סת היום')).length, 0);
   assert.equal((db.store.todoNag.u1 || {}).amAt, undefined, 'גם לא מסומן כנשלח');
 });
 
-test('סיכום בוקר: משימה ברשימה משותפת מגיעה רק למי שהיא באחריותו', async () => {
+test('תכל׳סת היום: משימה ברשימה משותפת מגיעה רק למי שהיא באחריותו', async () => {
   const today = ilAgo(0).date, now = ilAgo(0).time;
   const db = fakeDb({
     todoPushTokens: { a1: { d: { token: 'A' } }, b2: { d: { token: 'B' } } },
@@ -776,7 +777,7 @@ test('סיכום בוקר: משימה ברשימה משותפת מגיעה רק 
   const admin = fakeAdmin({});
   const { timers } = load(['taskReminders', 'tasksAccess'], db, admin);
   await timers.find((x) => x.kind === 'interval' && x.ms === 60000).f();
-  const am = admin.sent.filter((m) => m.title.startsWith('☀️'));
+  const am = admin.sent.filter((m) => m.title.startsWith('תכל׳סת היום'));
   assert.equal(am.length, 1);
   assert.equal(am[0].tokens[0], 'B');
   assert.ok(am[0].body.includes('[הבית] לקנות חלב'), am[0].body);
@@ -813,4 +814,99 @@ test('נתונים: דוח החזרה מזהה מי נרשם ולא חזר, מי
   assert.equal(ret.atRisk, 1, 'מי שהיה פעיל ונעלם לפני 20 יום');
   assert.ok(ret.watch.some((w) => w.uid === 'gone'), 'מי שנעלם מופיע ברשימה לטיפול');
   assert.ok(Array.isArray(ret.cohorts));
+});
+
+test('תכל׳סת היום: סדר לפי דחיפות, וברכה כשאתמול נסגר הכול', async () => {
+  const today = ilAgo(0).date, now = ilAgo(0).time;
+  const yest = new Date(Date.parse(today + 'T00:00:00Z') - 864e5).toISOString().slice(0, 10);
+  const db = fakeDb({
+    todoPushTokens: { u1: { d: { token: 'A' } }, u2: { d: { token: 'B' } } },
+    todoNag: { u1: { amTime: now }, u2: { amTime: now } },
+    todo: {
+      users: {
+        // u1: אתמול הכול נסגר, והיום יש דחופה אחת ורגילה אחת
+        u1: { tasks: {
+          y1: { name: 'אתמול', date: yest, done: true },
+          t1: { name: 'רגילה', date: today, pri: 'low', time: '09:00' },
+          t2: { name: 'דחופה', date: today, pri: 'high', time: '17:00' },
+        } },
+        // u2: אתמול נשארה משימה פתוחה - בלי ברכה, והכותרת מדברת על איחור
+        u2: { tasks: { y1: { name: 'נשארה פתוחה', date: yest }, y2: { name: 'גם זו', date: yest } } },
+      },
+    },
+  });
+  const admin = fakeAdmin({});
+  const { timers } = load(['taskReminders', 'tasksAccess'], db, admin);
+  await timers.find((x) => x.kind === 'interval' && x.ms === 60000).f();
+  const am = admin.sent.filter((m) => m.title.startsWith('תכל׳סת היום'));
+  assert.equal(am.length, 2);
+  const a = am.find((m) => m.tokens[0] === 'A'), b = am.find((m) => m.tokens[0] === 'B');
+  assert.equal(a.title, 'תכל׳סת היום · אתמול סגרת הכול 👏');
+  assert.ok(a.body.startsWith('דחופה'), 'הדחופה לפני הרגילה למרות שהשעה מאוחרת יותר: ' + a.body);
+  assert.equal(b.title, 'תכל׳סת היום · 2 משימות באיחור');
+  assert.ok(!b.body.includes('👏'));
+});
+
+// ---------- החזרת מי שנעלם ----------
+test('החזרה: הודעה אוטומטית רק למי שנעלם, פעם אחת, ועם המשימות שלו', async () => {
+  const DAY = 864e5, now = Date.now();
+  const db = fakeDb({
+    todoPushTokens: { away: { d: { token: 'A' } }, here: { d: { token: 'H' } }, mute: {} },
+    todoStats: { users: { away: { last: now - 20 * DAY }, here: { last: now - 1 * DAY }, mute: { last: now - 40 * DAY } } },
+    todoCfg: { winback: { hour: '00:00' } },
+    todo: { users: {
+      away: { tasks: { t1: { name: 'לשלם לספק' }, t2: { name: 'להזמין קולה' }, t3: { name: 'ישן', done: true } } },
+      here: { tasks: { t1: { name: 'משהו' } } },
+      mute: { tasks: { t1: { name: 'בלי התראות' } } },
+    } },
+  });
+  const admin = fakeAdmin({});
+  const { timers } = load(['taskReminders', 'tasksAccess'], db, admin);
+  const tick = timers.find((x) => x.kind === 'interval' && x.ms === 60000).f;
+
+  await tick();
+  const wb = () => admin.sent.filter((m) => m.data && m.data.taskId === 'winback');
+  assert.equal(wb().length, 1, 'רק מי שנעלם ויש לו התראות');
+  assert.equal(wb()[0].tokens[0], 'A');
+  assert.equal(wb()[0].title, 'תכל׳ס · 2 משימות מחכות לך', wb()[0].title);
+  assert.ok(wb()[0].body.includes('לשלם לספק'), wb()[0].body);
+  assert.ok(!wb()[0].body.includes('ישן'), 'משימה שבוצעה לא נספרת');
+  assert.equal(db.store.todoWinback.away.n, 1);
+
+  // אותו יום – לא רץ שוב
+  admin.sent.length = 0;
+  await tick();
+  assert.equal(wb().length, 0);
+});
+
+test('החזרה: כיבוי בהגדרות, ושליחה ידנית מהפאנל', async () => {
+  const DAY = 864e5, now = Date.now();
+  const db = fakeDb({
+    todoPushTokens: { away: { d: { token: 'A' } } },
+    todoStats: { users: { away: { last: now - 20 * DAY } } },
+    todoCfg: { winback: { on: false, hour: '00:00' } },
+    todo: { users: { away: { tasks: {} } } },
+  });
+  const admin = fakeAdmin({});
+  admin.tokens.r = OWNER;
+  admin.tokens.u = { uid: 'away' };
+  const { timers, call } = load(['taskReminders', 'tasksAccess'], db, admin);
+  await timers.find((x) => x.kind === 'interval' && x.ms === 60000).f();
+  assert.equal(admin.sent.filter((m) => m.data && m.data.taskId === 'winback').length, 0, 'כבוי = לא נשלח');
+
+  // משתמש רגיל לא יכול לשלוח
+  const no = await call('POST', '/tasks/winback/send', { token: 'u', body: { uid: 'away' } });
+  assert.equal(no.status, 401);
+
+  // בעל העסק כן, וגם למי שאין לו משימות
+  const r = await call('POST', '/tasks/winback/send', { token: 'r', body: { uid: 'away' } });
+  assert.equal(r.body.ok, true);
+  const m = admin.sent.filter((x) => x.data && x.data.taskId === 'winback');
+  assert.equal(m.length, 1);
+  assert.equal(m[0].title, 'תכל׳ס מחכה לך');
+  assert.equal(db.store.todoWinback.away.by, 'manual');
+
+  const cfg = await call('POST', '/tasks/winback/cfg', { token: 'r', body: { on: true, days: 14 } });
+  assert.equal(cfg.body.on, true);
+  assert.equal(cfg.body.days, 14);
 });
