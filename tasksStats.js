@@ -112,7 +112,7 @@ function register(app, admin, db, express) {
   async function computeSummary() {
       const now = Date.now();
       const DAY = 864e5;
-      const [stats, todo, push, gcal] = await Promise.all(['todoStats', 'todo', 'todoPushTokens', 'todoGcal'].map((p) => db.ref(p).once('value').then((s) => s.val() || {})));
+      const [stats, todo, push, gcal, winback] = await Promise.all(['todoStats', 'todo', 'todoPushTokens', 'todoGcal', 'todoWinback'].map((p) => db.ref(p).once('value').then((s) => s.val() || {})));
       const sUsers = stats.users || {};
       const visitors = stats.visitors || {}; // כבר הגיע בתוך todoStats - בלי הורדה שנייה של אותו עץ
       const daily = stats.daily || {};
@@ -270,7 +270,9 @@ function register(app, admin, db, express) {
             watch: rows.filter((r) => (r.days >= 3 && r.quiet > 7 && r.quiet <= 45) || (r.age >= 3 && r.age <= 30 && !r.tasks))
               .sort((a, b) => (b.days - a.days) || ((a.quiet || 0) - (b.quiet || 0)))
               .slice(0, 20)
-              .map((r) => ({ uid: r.uid, name: r.name, days: r.days, tasks: r.tasks, quiet: r.quiet, age: r.age })),
+              .map((r) => ({ uid: r.uid, name: r.name, days: r.days, tasks: r.tasks, quiet: r.quiet, age: r.age,
+                push: !!Object.keys(push[r.uid] || {}).length,              // אפשר לשלוח לו הודעה?
+                sent: (winback[r.uid] || {}).at || null, sentN: (winback[r.uid] || {}).n || 0 })),
           };
         })(),
         // מי נכנס ומתי - 14 הימים האחרונים (at = שעת הכניסה האחרונה באותו יום; נתונים ישנים בלי שעה)

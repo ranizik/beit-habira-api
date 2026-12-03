@@ -473,56 +473,163 @@ function register(app, admin, db, express) {
     }
   }
 
-  // ---------- סיכום בוקר ----------
+  // ---------- תכל׳סת היום (סיכום בוקר) ----------
   // התראה אחת בבוקר עם המשימות של היום. נשלחת רק למי שיש לו משימות היום (או באיחור),
   // רק פעם ביום (todoNag/<uid>/amAt = התאריך שכבר נשלח), ורק בחלון של שעתיים מהשעה שנבחרה –
-  // כדי שאחרי השבתה ארוכה לא תגיע "בוקר טוב" בצהריים. אין כאן שום קריאה נוספת למסד:
+  // כדי שאחרי השבתה ארוכה לא תגיע "תכל׳סת היום" בצהריים. אין כאן שום קריאה נוספת למסד:
   // המשימות כבר נקראו ב-tick.
+  // הכותרת קצרה בכוונה (בטלפון נחתכת אחרי ~40 תווים) והתוכן מוביל: קודם מה שבאיחור,
+  // אחר כך הדחופות של היום. הטון משתנה לפי המצב ולא באקראי, כדי שלא יישחק.
   const AM_WINDOW_MS = 2 * 3600 * 1000;
   const ilDateHm = (ts, z) => {
     const p = Object.fromEntries(new Intl.DateTimeFormat('en-CA', { timeZone: validTz(z) || TZ, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
       .formatToParts(new Date(ts)).map((x) => [x.type, x.value]));
     return { date: `${p.year}-${p.month}-${p.day}`, hm: `${p.hour}:${p.minute}` };
   };
+  const PRI = { high: 0, med: 1, low: 2 };
+  const byUrgency = (a, b) => (PRI[a.pri] == null ? 2 : PRI[a.pri]) - (PRI[b.pri] == null ? 2 : PRI[b.pri])
+    || String(a.time || '99:99').localeCompare(String(b.time || '99:99'));
   async function morningDigest(now, owner, users, shared, blocked, nagCfg) {
-    const mine = {}; // uid -> [task]
+    const mine = {}; // uid -> [task]  (כולל משימות שבוצעו - צריך אותן כדי לדעת אם אתמול נסגר הכול)
     const put = (uid, t) => { if (SAFE.test(String(uid || '')) && !blocked.has(uid)) (mine[uid] = mine[uid] || []).push(t); };
-    const open = (t) => t && !t.done && t.date;
-    Object.values(owner || {}).forEach((t) => { if (open(t)) put('staff-tasks', t); });
-    Object.entries(users || {}).forEach(([uid, u]) => Object.values((u && u.tasks) || {}).forEach((t) => { if (open(t)) put(uid, t); }));
+    const dated = (t) => t && t.date;
+    Object.values(owner || {}).forEach((t) => { if (dated(t)) put('staff-tasks', t); });
+    Object.entries(users || {}).forEach(([uid, u]) => Object.values((u && u.tasks) || {}).forEach((t) => { if (dated(t)) put(uid, t); }));
     Object.values(shared || {}).forEach((l) => {
       if (!l || !l.tasks) return;
       const members = Object.keys(l.members || {});
       const pre = '[' + (l.name || 'משותף') + '] ';
       Object.values(l.tasks).forEach((t) => {
-        if (!open(t)) return;
+        if (!dated(t)) return;
         const to = t.who && t.who.uid && members.includes(t.who.uid) ? [t.who.uid] : members;
         to.forEach((u) => put(u, { ...t, name: pre + t.name }));
       });
     });
 
-    for (const [uid, tasks] of Object.entries(mine)) {
+    for (const [uid, all] of Object.entries(mine)) {
       const cfg = { ...NAG_DEFAULT, ...((nagCfg || {})[uid] || {}) };
       if (!cfg.am) continue;
       const tz = (await userTz(uid)) || TZ;
-      const { date, hm } = ilDateHm(now, tz);
+      const { date } = ilDateHm(now, tz);
       if (cfg.amAt === date) continue;
       const at = ilTime(date, cfg.amTime || '08:00', tz);
       if (!(now >= at && now - at < AM_WINDOW_MS)) continue;
       await db.ref(`todoNag/${uid}/amAt`).set(date); // קודם מסמנים – כדי שתקלה בשליחה לא תייצר כפילות
-      const today = tasks.filter((t) => t.date === date);
-      const late = tasks.filter((t) => t.date < date);
+
+      const open = all.filter((t) => !t.done);
+      const today = open.filter((t) => t.date === date).sort(byUrgency);
+      const late = open.filter((t) => t.date < date).sort((a, b) => String(a.date).localeCompare(String(b.date)) || byUrgency(a, b));
       if (!today.length && !late.length) continue;
-      const names = today.concat(late).slice(0, 3).map((t) => U(String(t.name || '').slice(0, 60))).join(' · ');
-      const extra = today.length + late.length - Math.min(3, today.length + late.length);
-      const title = today.length
-        ? '☀️ בוקר טוב – ' + today.length + (today.length === 1 ? ' משימה להיום' : ' משימות להיום')
-        : '☀️ בוקר טוב – ' + late.length + (late.length === 1 ? ' משימה באיחור' : ' משימות באיחור');
+      // אתמול נסגר הכול: היו משימות ליום אתמול וכולן בוצעו (רגע אמיתי, ולכן לא נשחק)
+      const yest = new Date(Date.parse(date + 'T00:00:00Z') - 864e5).toISOString().slice(0, 10);
+      const yTasks = all.filter((t) => t.date === yest);
+      const cleared = yTasks.length > 0 && yTasks.every((t) => t.done);
+
+      const items = late.concat(today);                       // מה שבאיחור קודם - זה מה שהעין קולטת ראשון
+      const names = items.slice(0, 3).map((t) => U(String(t.name || '').slice(0, 60))).join(' · ');
+      const extra = items.length - Math.min(3, items.length);
+      const core = cleared ? 'אתמול סגרת הכול 👏'
+        : today.length > 1 ? today.length + ' משימות'
+        : today.length === 1 ? 'אחת ודי'
+        : late.length + (late.length === 1 ? ' משימה באיחור' : ' משימות באיחור');
       const body = names + (extra > 0 ? ' ועוד ' + extra : '')
         + (today.length && late.length ? ' · ' + late.length + ' מהימים הקודמים' : '');
-      await sendToUser(uid, title, body, 'morning-' + date);
+      await sendToUser(uid, 'תכל׳סת היום · ' + core, body, 'morning-' + date);
     }
   }
+
+  // ---------- החזרת מי שנעלם ----------
+  // במקום להתקשר לאנשים: הודעה אחת, אוטומטית, למי שלא נכנס הרבה זמן - עם המשימות שלו עצמו.
+  // שמרני בכוונה: רק למי שאישר התראות, לכל היותר פעמיים בחיים, עם 30 יום בין הודעה להודעה,
+  // ומכסה יומית כדי שלא ייצא דיוור. בעל העסק יכול לכבות את זה או לשלוח ידנית מהפאנל.
+  //   todoCfg/winback = { on, days, max, gap, ranAt }   todoWinback/<uid> = { at, n, by }
+  const WB_DEFAULT = { on: true, days: 10, max: 2, gap: 30, perRun: 25, hour: '10:00' };
+  const wbCfg = async () => ({ ...WB_DEFAULT, ...((await db.ref('todoCfg/winback').once('value')).val() || {}) });
+
+  // כמה משימות פתוחות יש למשתמש, ושמות הראשונות (לשורה בהודעה)
+  function wbOpenTasks(uid, owner, users, shared) {
+    const out = [];
+    const take = (t, pre) => { if (t && !t.done) out.push((pre || '') + String(t.name || '')); };
+    if (uid === 'staff-tasks') Object.values(owner || {}).forEach((t) => take(t));
+    Object.values(((users || {})[uid] || {}).tasks || {}).forEach((t) => take(t));
+    Object.values(shared || {}).forEach((l) => {
+      if (!l || !l.tasks || !(l.members || {})[uid]) return;
+      Object.values(l.tasks).forEach((t) => { if (!t.who || !t.who.uid || t.who.uid === uid) take(t, '[' + (l.name || 'משותף') + '] '); });
+    });
+    return out;
+  }
+  async function wbSend(uid, owner, users, shared, by) {
+    const open = wbOpenTasks(uid, owner, users, shared);
+    const title = open.length ? 'תכל׳ס · ' + open.length + (open.length === 1 ? ' משימה מחכה לך' : ' משימות מחכות לך') : 'תכל׳ס מחכה לך';
+    const body = open.length
+      ? open.slice(0, 2).map((n) => U(n.slice(0, 60))).join(' · ') + (open.length > 2 ? ' ועוד ' + (open.length - 2) : '')
+      : 'לוחצים על המיקרופון, אומרים משפט אחד – והמשימה נרשמת';
+    const sent = await sendToUser(uid, title, body, 'winback');
+    if (sent) {
+      const prev = (await db.ref('todoWinback/' + uid).once('value')).val() || {};
+      await db.ref('todoWinback/' + uid).set({ at: Date.now(), n: (Number(prev.n) || 0) + 1, by: by || 'auto' });
+    }
+    return sent;
+  }
+  async function winback(now, owner, users, shared, blocked) {
+    const cfg = await wbCfg();
+    if (!cfg.on) return;
+    const { date, hm } = ilDateHm(now, TZ);
+    if (cfg.ranAt === date || hm < (cfg.hour || '10:00')) return;
+    await db.ref('todoCfg/winback/ranAt').set(date); // פעם ביום, גם אם משהו ייפול באמצע
+    const [stats, wb] = await Promise.all([
+      db.ref('todoStats/users').once('value').then((s) => s.val() || {}),
+      db.ref('todoWinback').once('value').then((s) => s.val() || {}),
+    ]);
+    const cand = new Set(Object.keys(users || {}));
+    Object.values(shared || {}).forEach((l) => Object.keys((l && l.members) || {}).forEach((u) => cand.add(u)));
+    let n = 0;
+    for (const uid of cand) {
+      if (n >= cfg.perRun) break;
+      if (!SAFE.test(uid) || uid === 'staff-tasks' || blocked.has(uid)) continue;
+      const last = Number((stats[uid] || {}).last) || 0;
+      if (!last || now - last < cfg.days * 864e5) continue;                 // עדיין נכנס
+      const w = wb[uid] || {};
+      if ((Number(w.n) || 0) >= cfg.max) continue;                          // כבר קיבל מספיק
+      if (w.at && now - w.at < cfg.gap * 864e5) continue;                   // לא יותר מדי קרוב
+      if (await wbSend(uid, owner, users, shared, 'auto')) n++;
+    }
+    if (n) console.log('winback: נשלחו ' + n + ' תזכורות');
+  }
+  // שליחה ידנית מהפאנל (בעל העסק, מהטבלה "שווה הודעה")
+  app.post('/tasks/winback/send', express.json(), async (req, res) => {
+    try {
+      const d = await authUser(req);
+      if (!require('./tasksAdmin').isAdmin(d)) return res.status(401).json({ error: 'רק לבעל העסק' });
+      const uid = String((req.body || {}).uid || '');
+      if (!SAFE.test(uid)) return res.status(400).json({ error: 'משתמש לא תקין' });
+      const [owner, users, shared] = await Promise.all([
+        db.ref('todo/tasks').once('value').then((s) => s.val() || {}),
+        db.ref('todo/users').once('value').then((s) => s.val() || {}),
+        db.ref('todo/shared').once('value').then((s) => s.val() || {}),
+      ]);
+      const sent = await wbSend(uid, owner, users, shared, 'manual');
+      res.json({ ok: !!sent, sent, error: sent ? undefined : 'אין לו התראות מופעלות' });
+    } catch (err) {
+      console.error('POST /tasks/winback/send error:', err.message);
+      res.status(500).json({ error: 'שגיאת שרת' });
+    }
+  });
+  // הגדרות: הפעלה/כיבוי ואחרי כמה ימים
+  app.post('/tasks/winback/cfg', express.json(), async (req, res) => {
+    try {
+      const d = await authUser(req);
+      if (!require('./tasksAdmin').isAdmin(d)) return res.status(401).json({ error: 'רק לבעל העסק' });
+      const b = req.body || {};
+      const upd = {};
+      if (b.on !== undefined) upd.on = !!b.on;
+      if ([7, 10, 14, 21, 30].includes(Number(b.days))) upd.days = Number(b.days);
+      if (Object.keys(upd).length) await db.ref('todoCfg/winback').update(upd);
+      res.json({ ok: true, ...(await wbCfg()) });
+    } catch (err) {
+      res.status(500).json({ error: 'שגיאת שרת' });
+    }
+  });
 
   let running = false;
   async function tick() {
@@ -546,6 +653,7 @@ function register(app, admin, db, express) {
         if (members.length) await checkUser(members, `todo/shared/${listId}/tasks`, l.tasks, now, '[' + (l.name || 'משותף') + '] ', nagCfg);
       }
       await morningDigest(now, owner, users, shared, blocked, nagCfg).catch((e) => console.error('morning digest:', e.message));
+      await winback(now, owner, users, shared, blocked).catch((e) => console.error('winback:', e.message));
       // מדידת גודל - כמה נתונים נקראים בכל בדיקה (כל דקה) וכמה משתמשים יש. tasksHealth מתריע כשמתקרבים למכסת Firebase
       health.readBytes = JSON.stringify(nagCfg).length + JSON.stringify(owner || {}).length + JSON.stringify(users).length + JSON.stringify(shared).length;
       health.userCount = Object.keys(users).length;

@@ -9,11 +9,19 @@ const MARK = '⁣';
 const U = (s) => MARK + String(s == null ? '' : s).replace(new RegExp(MARK, 'g'), '') + MARK;
 // [עברית, en, ar, ru, fr, es]
 const P = [
+  ['לוחצים על המיקרופון, אומרים משפט אחד – והמשימה נרשמת', 'Tap the microphone, say one sentence – and the task is saved', 'اضغط على الميكروفون، قل جملة واحدة – وتُحفظ المهمة', 'Нажмите на микрофон, скажите одну фразу — и задача сохранена', 'Appuyez sur le micro, dites une phrase – et la tâche est enregistrée', 'Pulsa el micrófono, di una frase – y la tarea se guarda'],
+  [' משימות מחכות לך', ' tasks are waiting for you', ' مهام بانتظارك', ' задач ждут вас', ' tâches vous attendent', ' tareas te esperan'],
+  [' משימה מחכה לך', ' task is waiting for you', ' مهمة بانتظارك', ' задача ждёт вас', ' tâche vous attend', ' tarea te espera'],
+  ['תכל׳ס מחכה לך', 'Tachles is waiting for you', 'Tachles بانتظارك', 'Tachles ждёт вас', 'Tachles vous attend', 'Tachles te espera'],
+  ['אתמול סגרת הכול 👏', 'You cleared everything yesterday 👏', 'أنهيت كل شيء أمس 👏', 'Вчера вы закрыли всё 👏', 'Vous avez tout terminé hier 👏', 'Ayer lo cerraste todo 👏'],
+  ['תכל׳סת היום · ', 'Today in short · ', 'خلاصة اليوم · ', 'Коротко на сегодня · ', 'L\'essentiel du jour · ', 'Lo de hoy · '],
+  ['אחת ודי', 'just one', 'مهمة واحدة فقط', 'всего одна', 'une seule', 'solo una'],
   [' משימות באיחור', ' overdue tasks', ' مهام متأخرة', ' просроченных задач', ' tâches en retard', ' tareas atrasadas'],
   [' משימה באיחור', ' overdue task', ' مهمة متأخرة', ' просроченная задача', ' tâche en retard', ' tarea atrasada'],
   [' מהימים הקודמים', ' from earlier days', ' من أيام سابقة', ' с прошлых дней', ' des jours précédents', ' de días anteriores'],
   [' משימות להיום', ' tasks for today', ' مهام لليوم', ' задач на сегодня', ' tâches pour aujourd\'hui', ' tareas para hoy'],
   [' משימה להיום', ' task for today', ' مهمة لليوم', ' задача на сегодня', ' tâche pour aujourd\'hui', ' tarea para hoy'],
+  [' משימות', ' tasks', ' مهام', ' задач', ' tâches', ' tareas'],
   ['☀️ בוקר טוב – ', '☀️ Good morning – ', '☀️ صباح الخير – ', '☀️ Доброе утро — ', '☀️ Bonjour – ', '☀️ Buenos días – '],
   [' ניסה/תה להצטרף, אבל הגעת ל-', ' tried to join, but you reached ', ' حاول/ت الانضمام، لكنك وصلت إلى ', ' пытается присоединиться, но достигнут лимит: ', ' a essayé de rejoindre, mais vous avez atteint ', ' intentó unirse, pero llegaste a '],
   [' משתתפים. אפשר להוסיף מקומות – פנה/י לתכל׳ס', ' participants. To add places – contact Tachles', ' مشاركين. لإضافة أماكن – تواصل مع Tachles', ' участников. Чтобы добавить места — напишите в Tachles', ' participants. Pour ajouter des places – contactez Tachles', ' participantes. Para añadir plazas – contacta con Tachles'],
