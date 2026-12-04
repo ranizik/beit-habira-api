@@ -8,6 +8,14 @@ const OWNER = { uid: 'staff-tasks', gadmin: true }; // כניסת מנהל אח�
 const quietNow = () => { const h = ilHourNow(); return h >= 22 || h < 7; };
 
 // ---------- מנויים / אישור משתמשים ----------
+// יום השליחה השבועי נבחר אקראית; בבדיקות קובעים אותו במפורש ליום הנוכחי
+const thisWeekPlan = () => {
+  const dow = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
+    .indexOf(new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Jerusalem', weekday: 'short' }).format(new Date()));
+  const date = ilAgo(0).date;
+  return { week: new Date(Date.parse(date + 'T00:00:00Z') - dow * 864e5).toISOString().slice(0, 10), day: dow };
+};
+
 test('מנויים: משתמש חדש ממתין לאישור, ישן מקבל גישה, מנהל תמיד מורשה', async () => {
   const db = fakeDb({ todoPushTokens: { 'staff-tasks': { d: { token: 'O' } }, newbie: { d: { token: 'N' } } } });
   const admin = fakeAdmin({ newbie: { created: Date.now(), name: 'יוסי', email: 'y@x.com' }, old: { created: Date.parse('2026-10-01') } });
@@ -853,7 +861,7 @@ test('החזרה: הודעה אוטומטית רק למי שנעלם, פעם א�
   const db = fakeDb({
     todoPushTokens: { away: { d: { token: 'A' } }, here: { d: { token: 'H' } }, mute: {} },
     todoStats: { users: { away: { last: now - 20 * DAY }, here: { last: now - 1 * DAY }, mute: { last: now - 40 * DAY } } },
-    todoCfg: { winback: { on: true, hour: ilAgo(0).time.slice(0, 2) + ':00', shabbat: true } },
+    todoCfg: { winback: { on: true, hour: ilAgo(0).time.slice(0, 2) + ':00', shabbat: true, plan: thisWeekPlan() } },
     todo: { users: {
       away: { tasks: { t1: { name: 'לשלם לספק' }, t2: { name: 'להזמין קולה' }, t3: { name: 'ישן', done: true } } },
       here: { tasks: { t1: { name: 'משהו' } } },
@@ -884,7 +892,7 @@ test('החזרה: כיבוי בהגדרות, ושליחה ידנית מהפאנ�
   const db = fakeDb({
     todoPushTokens: { away: { d: { token: 'A' } } },
     todoStats: { users: { away: { last: now - 20 * DAY } } },
-    todoCfg: { winback: { on: false, hour: ilAgo(0).time.slice(0, 2) + ':00', shabbat: true } },
+    todoCfg: { winback: { on: false, hour: ilAgo(0).time.slice(0, 2) + ':00', shabbat: true, plan: thisWeekPlan() } },
     todo: { users: { away: { tasks: {} } } },
   });
   const admin = fakeAdmin({});
@@ -923,7 +931,7 @@ test('החזרה: נשלח לפי השעה אצל המשתמש, ולא בשיש�
     todoPushTokens: { far: { d: { token: 'F' } }, night: { d: { token: 'N' } } },
     todoPrefs: { far: { tz: tz10 }, night: { tz: tz3 } },
     todoStats: { users: { far: { last: now - 20 * DAY }, night: { last: now - 20 * DAY } } },
-    todoCfg: { winback: { on: true, hour: '10:00', shabbat: true } },
+    todoCfg: { winback: { on: true, hour: '10:00', shabbat: true, plan: thisWeekPlan() } },
     todo: { users: { far: { tasks: { t: { name: 'משימה' } } }, night: { tasks: { t: { name: 'משימה' } } } } },
   });
   const admin = fakeAdmin({});
@@ -938,7 +946,7 @@ test('החזרה: נשלח לפי השעה אצל המשתמש, ולא בשיש�
     todoPushTokens: { far: { d: { token: 'F' } } },
     todoPrefs: { far: { tz: tz10 } },
     todoStats: { users: { far: { last: now - 20 * DAY } } },
-    todoCfg: { winback: { on: true, hour: '10:00' } },
+    todoCfg: { winback: { on: true, hour: '10:00', plan: thisWeekPlan() } },
     todo: { users: { far: { tasks: { t: { name: 'משימה' } } } } },
   });
   const admin2 = fakeAdmin({});
@@ -1025,4 +1033,46 @@ test('תכל׳סת היום: לא נשלחת בשישי-שבת, אלא אם המ
   assert.ok(am.some((m) => m.tokens[0] === 'B'), 'מי שאישר שישי-שבת תמיד מקבל');
   assert.equal(am.some((m) => m.tokens[0] === 'A'), !rest, 'בשישי-שבת לא נשלח (' + wd + ')');
   assert.equal(zone(10).length > 0, true);
+});
+
+// ---------- יום שליחה שבועי מתחלף ----------
+test('החזרה: יום השליחה נבחר פעם בשבוע, בין ראשון לחמישי, ומתחלף', () => {
+  const { pickDay, weekKey } = require('../taskReminders');
+  assert.equal(pickDay(5, null, 0), null, 'שישי - אין שליחה, מחכים לשבוע הבא');
+  assert.equal(pickDay(6, null, 0), null, 'שבת - אותו דבר');
+  assert.equal(pickDay(0, null, 0), 0, 'ראשון זמין כשאין היסטוריה');
+  assert.equal(pickDay(0, 0, 0), 1, 'לא חוזרים על היום של שבוע שעבר');
+  assert.equal(pickDay(2, 0, 0), 2, 'בוחרים רק מימים שעוד לא עברו');
+  assert.equal(pickDay(4, 4, 0), 4, 'כשנשאר רק יום אחד - גם אם הוא כמו שבוע שעבר');
+  for (let i = 0; i < 60; i++) {
+    const d = pickDay(0, 3);
+    assert.ok(d >= 0 && d <= 4, 'תמיד בין ראשון לחמישי: ' + d);
+    assert.notEqual(d, 3, 'אף פעם לא היום של שבוע שעבר');
+  }
+  assert.equal(weekKey('2026-12-04', 5), '2026-11-29', 'מפתח השבוע = יום ראשון שלו');
+  assert.equal(weekKey('2026-11-29', 0), '2026-11-29');
+});
+
+test('החזרה: ביום שאינו יום השליחה - לא נשלח כלום', async () => {
+  const DAY = 864e5, now = Date.now();
+  const dow = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
+    .indexOf(new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Jerusalem', weekday: 'short' }).format(new Date()));
+  const date = ilAgo(0).date;
+  const wk = new Date(Date.parse(date + 'T00:00:00Z') - dow * DAY).toISOString().slice(0, 10);
+  const mk = (plan) => fakeDb({
+    todoPushTokens: { away: { d: { token: 'A' } } },
+    todoStats: { users: { away: { last: now - 20 * DAY } } },
+    todoCfg: { winback: { on: true, hour: ilAgo(0).time.slice(0, 2) + ':00', shabbat: true, plan } },
+    todo: { users: { away: { tasks: { t: { name: 'משימה' } } } } },
+  });
+  const run = async (db) => {
+    const admin = fakeAdmin({});
+    const { timers } = load(['taskReminders', 'tasksAccess'], db, admin);
+    await timers.find((x) => x.kind === 'interval' && x.ms === 60000).f();
+    return admin.sent.filter((m) => m.data && m.data.taskId === 'winback').length;
+  };
+  // יום אחר בשבוע הנוכחי - שקט
+  assert.equal(await run(mk({ week: wk, day: (dow + 1) % 5 === dow ? (dow + 2) % 5 : (dow + 1) % 5 })), 0);
+  // היום הוא יום השליחה (רק אם היום ראשון-חמישי; בשישי-שבת ממילא לא שולחים)
+  assert.equal(await run(mk({ week: wk, day: dow })), 1, 'ביום השליחה - נשלח');
 });
