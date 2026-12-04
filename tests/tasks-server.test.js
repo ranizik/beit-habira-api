@@ -1076,3 +1076,106 @@ test('החזרה: ביום שאינו יום השליחה - לא נשלח כלו
   // היום הוא יום השליחה (רק אם היום ראשון-חמישי; בשישי-שבת ממילא לא שולחים)
   assert.equal(await run(mk({ week: wk, day: dow })), 1, 'ביום השליחה - נשלח');
 });
+
+// ---------- נתיבי פאנל הניהול ----------
+test('ניהול: כרטיס משתמש – רק לבעל העסק, ומראה את הבעיות בחשבון', async () => {
+  const now = Date.now();
+  const db = fakeDb({
+    todoAccess: { users: { u1: { name: 'דנה', email: 'd@x.com', plan: 'year', locked: false, start: now - 30 * 864e5 } } },
+    todoStats: { users: { u1: { last: now - 864e5, opens: 12 } } },
+    todoPushTokens: { u1: { d1: { token: 'A', platform: 'iphone', at: now, standalone: true } } },
+    todoDiag: { u1: { at: now, items: ['מיקרופון: לא נפתח'] } },
+    todoTickets: { u1: { t1: { at: now, status: 'open' } } },
+    todo: { users: { u1: { tasks: { a: { name: 'x' }, b: { name: 'y', done: true } } } },
+      shared: { L1: { name: 'הבית', owner: 'u1', members: { u1: {}, u2: {} } } } },
+  });
+  const admin = fakeAdmin({ u1: { email: 'd@x.com', name: 'דנה' } });
+  admin.tokens.r = OWNER; admin.tokens.u = { uid: 'u1' };
+  const { call } = load(['tasksAdminApi'], db, admin);
+
+  const no = await call('POST', '/tasks/admin/user', { token: 'u', body: { uid: 'u1' } });
+  assert.equal(no.status, 401, 'משתמש רגיל נחסם');
+
+  const r = await call('POST', '/tasks/admin/user', { token: 'r', body: { uid: 'u1' } });
+  assert.equal(r.body.ok, true);
+  assert.equal(r.body.tasks.total, 2);
+  assert.equal(r.body.tasks.open, 1);
+  assert.equal(r.body.devices.length, 1);
+  assert.equal(r.body.devices[0].platform, 'iphone');
+  assert.equal(r.body.lists.length, 1);
+  assert.equal(r.body.lists[0].owner, true);
+  assert.ok(r.body.issues.some((x) => /תקלה/.test(x)), 'מציג תקלה שדווחה');
+  assert.ok(r.body.issues.some((x) => /פנייה פתוחה/.test(x)));
+});
+
+test('ניהול: מחיקת משתמש – דורשת אישור, מוחקת הכול, ונרשמת ביומן', async () => {
+  const now = Date.now();
+  const db = fakeDb({
+    todoAccess: { users: { u1: { name: 'דנה' }, u2: { name: 'אחר' } } },
+    todoStats: { users: { u1: { last: now }, u2: { last: now } },
+      daily: { '2026-12-01': { active: { u1: now, u2: now }, tasksBy: { u1: 2 } } } },
+    todoPushTokens: { u1: { d: { token: 'A' } }, u2: { d: { token: 'B' } } },
+    todoNag: { u1: { am: true } }, todoDiag: { u1: { items: ['x'] } }, todoWinback: { u1: { n: 1 } },
+    todo: { users: { u1: { tasks: { a: {} } }, u2: { tasks: { b: {} } } },
+      shared: { L1: { members: { u1: {}, u2: {} }, tasks: { t: { name: 'של כולם' } } } } },
+  });
+  const admin = fakeAdmin({ u1: {}, u2: {} });
+  admin.tokens.r = OWNER;
+  const { call } = load(['tasksAdminApi'], db, admin);
+
+  const bad = await call('POST', '/tasks/admin/user/delete', { token: 'r', body: { uid: 'u1' } });
+  assert.equal(bad.status, 400, 'בלי אישור - לא מוחקים');
+  assert.ok(db.store.todo.users.u1, 'המשתמש עדיין קיים');
+
+  const own = await call('POST', '/tasks/admin/user/delete', { token: 'r', body: { uid: 'staff-tasks', confirm: 'staff-tasks' } });
+  assert.equal(own.status, 400, 'אי אפשר למחוק את חשבון הניהול');
+
+  const r = await call('POST', '/tasks/admin/user/delete', { token: 'r', body: { uid: 'u1', confirm: 'u1' } });
+  assert.equal(r.body.ok, true);
+  assert.equal(db.store.todo.users.u1, undefined, 'המשימות נמחקו');
+  assert.equal(db.store.todoAccess.users.u1, undefined);
+  assert.equal(db.store.todoPushTokens.u1, undefined);
+  assert.equal(db.store.todoNag.u1, undefined);
+  assert.equal(db.store.todoDiag.u1, undefined);
+  assert.equal(db.store.todoWinback.u1, undefined);
+  assert.equal(db.store.todoStats.users.u1, undefined);
+  assert.equal(db.store.todoStats.daily['2026-12-01'].active.u1, undefined, 'נמחק גם מימי הפעילות');
+  assert.equal(db.store.todo.shared.L1.members.u1, undefined, 'הוסר מהרשימה המשותפת');
+  // מה שלא שלו נשאר במקום
+  assert.ok(db.store.todo.users.u2, 'משתמש אחר לא נפגע');
+  assert.ok(db.store.todo.shared.L1.tasks.t, 'המשימות המשותפות נשארו');
+  assert.ok(db.store.todo.shared.L1.members.u2, 'שאר החברים נשארו');
+  const log = Object.values(db.store.todoAdminLog || {});
+  assert.equal(log.length, 1, 'הפעולה נרשמה ביומן');
+  assert.equal(log[0].action, 'user.delete');
+  assert.equal(log[0].uid, 'u1');
+  assert.equal(r.body.authDeleted, true, 'גם חשבון ההתחברות נמחק');
+});
+
+test('ניהול: יומן פעולות – מוגן, ומסנן לפי טקסט, פעולה ותאריך', async () => {
+  const now = Date.now();
+  const db = fakeDb({ todoAdminLog: {
+    a: { at: now - 10 * 864e5, action: 'user.delete', uid: 'u1', name: 'דנה', detail: 'נמחק' },
+    b: { at: now - 864e5, action: 'access.set', uid: 'u2', name: 'יוסי', detail: 'מסלול שנתי' },
+    c: { at: now, action: 'access.set', uid: 'u3', name: 'מיכל', detail: 'נחסם' },
+  } });
+  const admin = fakeAdmin({});
+  admin.tokens.r = OWNER; admin.tokens.u = { uid: 'u9' };
+  const { call } = load(['tasksAdminApi'], db, admin);
+
+  assert.equal((await call('POST', '/tasks/admin/log', { token: 'u', body: {} })).status, 401);
+
+  const all = await call('POST', '/tasks/admin/log', { token: 'r', body: {} });
+  assert.equal(all.body.rows.length, 3);
+  assert.equal(all.body.rows[0].name, 'מיכל', 'החדש ביותר ראשון');
+  assert.deepEqual(all.body.actions, ['access.set', 'user.delete']);
+
+  const byAct = await call('POST', '/tasks/admin/log', { token: 'r', body: { action: 'access.set' } });
+  assert.equal(byAct.body.rows.length, 2);
+  const byQ = await call('POST', '/tasks/admin/log', { token: 'r', body: { q: 'נחסם' } });
+  assert.equal(byQ.body.rows.length, 1);
+  const byDate = await call('POST', '/tasks/admin/log', { token: 'r', body: { from: now - 2 * 864e5 } });
+  assert.equal(byDate.body.rows.length, 2);
+  const byUid = await call('POST', '/tasks/admin/log', { token: 'r', body: { uid: 'u1' } });
+  assert.equal(byUid.body.rows.length, 1);
+});

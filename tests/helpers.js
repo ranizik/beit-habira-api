@@ -32,8 +32,9 @@ function fakeAdmin(users) {
     sent, tokens,
     auth: () => ({
       createCustomToken: async (uid, claims) => 'CT:' + uid + ':' + JSON.stringify(claims || {}),
+      deleteUser: async (uid) => { if (!users || !users[uid]) { const e = new Error('user not found'); e.code = 'auth/user-not-found'; throw e; } delete users[uid]; },
       verifyIdToken: async (t) => { if (tokens[t]) return tokens[t]; throw new Error('bad token'); },
-      getUser: async (uid) => { const u = (users && users[uid]) || {}; return { uid, email: u.email, displayName: u.name, metadata: { creationTime: new Date(u.created || 0).toUTCString() } }; },
+      getUser: async (uid) => { if (!users || !users[uid]) throw new Error('user not found'); const u = users[uid]; return { uid, email: u.email, displayName: u.name, disabled: !!u.disabled, providerData: u.providers || [], metadata: { creationTime: new Date(u.created || 0).toUTCString(), lastSignInTime: new Date(u.last || 0).toUTCString() } }; },
       createUser: async (p) => { const uid = 'g' + String(Object.keys(users || {}).length + 1).padStart(27, '0'); users[uid] = { name: p.displayName, created: Date.now() }; return { uid }; },
       updateUser: async (uid, p) => { users[uid] = { ...(users[uid] || {}), ...(p.email ? { email: p.email } : {}), ...(p.displayName ? { name: p.displayName } : {}) }; return { uid }; },
       getUsers: async (list) => ({ users: list.map(({ uid }) => ({ uid, email: (users && users[uid] && users[uid].email) || uid + '@x.com', displayName: (users && users[uid] && users[uid].name) || uid, metadata: { creationTime: new Date((users && users[uid] && users[uid].created) || 0).toUTCString() } })) }),
