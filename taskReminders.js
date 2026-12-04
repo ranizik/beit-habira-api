@@ -11,8 +11,22 @@ const SAFE = /^[-_A-Za-z0-9]{1,128}$/;
 const MAX_LATE_MS = 6 * 60 * 60 * 1000; // לא שולחים תזכורת שאיחרה ביותר מ-6 שעות (למשל אחרי השבתה ארוכה)
 
 // אזור זמן תקין (למשל America/New_York) או null
+// יום השליחה השבועי: פעם בשבוע, ביום מתחלף בין ראשון לחמישי (0=ראשון .. 4=חמישי).
+// בוחרים רק מימים שעוד לא עברו השבוע, ומעדיפים יום שונה מזה של שבוע שעבר - כדי שזה לא ייפול
+// תמיד על אותו יום. מוחזר null כשכבר שישי/שבת: אז פשוט מחכים לשבוע הבא.
+const pickDay = (dow, lastDay, rnd) => {
+  const left = [0, 1, 2, 3, 4].filter((d) => d >= dow);
+  if (!left.length) return null;
+  const avoid = left.filter((d) => d !== lastDay);
+  const pool = avoid.length ? avoid : left;
+  return pool[Math.min(pool.length - 1, Math.floor((rnd == null ? Math.random() : rnd) * pool.length))];
+};
+const DOW = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+// יום ראשון של אותו שבוע - משמש כמפתח שבועי
+const weekKey = (date, dow) => new Date(Date.parse(date + 'T00:00:00Z') - dow * 864e5).toISOString().slice(0, 10);
 // שישי-שבת אצל המשתמש (לא אצלנו) - אין שליחה אוטומטית ביום מנוחה, אלא אם אישרו
 const restDay = (ts, z, allow) => !allow && ['Fri', 'Sat'].includes(new Intl.DateTimeFormat('en-US', { timeZone: validTz(z) || TZ, weekday: 'short' }).format(new Date(ts)));
+const ilDow = (ts, z) => DOW.indexOf(new Intl.DateTimeFormat('en-US', { timeZone: validTz(z) || TZ, weekday: 'short' }).format(new Date(ts)));
 const validTz = (z) => { if (!z || typeof z !== 'string' || z.length > 64) return null; try { new Intl.DateTimeFormat('en-US', { timeZone: z }); return z; } catch (e) { return null; } };
 // שעה מקומית באזור הזמן (ברירת מחדל: ישראל) -> זמן אמיתי (UTC ms), כולל שעון קיץ/חורף
 function ilTime(dateStr, timeStr, zone) {
@@ -592,6 +606,18 @@ function register(app, admin, db, express) {
     const slot = date + 'T' + hm.slice(0, 2);
     if (cfg.ranAt === slot) return;
     await db.ref('todoCfg/winback/ranAt').set(slot); // פעם בשעה, גם אם משהו ייפול באמצע
+
+    // פעם בשבוע בלבד, ביום שנבחר מראש לאותו שבוע ומתחלף משבוע לשבוע
+    const dow = ilDow(now, TZ);
+    const wk = weekKey(date, dow);
+    let plan = cfg.plan && cfg.plan.week === wk ? cfg.plan : null;
+    if (!plan) {
+      const day = pickDay(dow, (cfg.plan || {}).day);
+      if (day === null) return;                       // כבר שישי/שבת - השבוע הבא
+      plan = { week: wk, day };
+      await db.ref('todoCfg/winback/plan').set(plan);
+    }
+    if (dow !== plan.day) return;                     // היום לא יום השליחה
     const [stats, wb] = await Promise.all([
       db.ref('todoStats/users').once('value').then((s) => s.val() || {}),
       db.ref('todoWinback').once('value').then((s) => s.val() || {}),
@@ -701,4 +727,4 @@ function register(app, admin, db, express) {
   console.log('⏰ תזכורות משימות פעילות');
 }
 
-module.exports = { register, ilTime, validTz, restDay, health };
+module.exports = { register, ilTime, validTz, restDay, pickDay, weekKey, health };
