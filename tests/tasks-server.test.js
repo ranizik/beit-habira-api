@@ -719,7 +719,7 @@ test('תכל׳סת היום: התראה אחת ביום עם משימות היו
   const yest = new Date(Date.parse(today + 'T00:00:00Z') - 864e5).toISOString().slice(0, 10);
   const db = fakeDb({
     todoPushTokens: { u1: { d: { token: 'A' } }, u2: { d: { token: 'B' } }, u3: { d: { token: 'C' } } },
-    todoNag: { u1: { amTime: now }, u2: { amTime: now, am: false }, u3: { amTime: now } },
+    todoNag: { u1: { amTime: now, amShabbat: true }, u2: { amTime: now, am: false, amShabbat: true }, u3: { amTime: now, amShabbat: true } },
     todo: {
       users: {
         u1: { tasks: { t1: { name: 'להזמין קולה', date: today }, t2: { name: 'לשלם לספק', date: yest }, t3: { name: 'בוצע', date: today, done: true } } },
@@ -754,7 +754,7 @@ test('תכל׳סת היום: מחוץ לחלון השעתיים לא נשלח', 
   const today = ilAgo(0).date;
   const db = fakeDb({
     todoPushTokens: { u1: { d: { token: 'A' } } },
-    todoNag: { u1: { amTime: ilAgo(5 * 60).time } }, // השעה שנבחרה עברה לפני 5 שעות
+    todoNag: { u1: { amTime: ilAgo(5 * 60).time, amShabbat: true } }, // השעה שנבחרה עברה לפני 5 שעות
     todo: { users: { u1: { tasks: { t1: { name: 'משימה', date: today } } } } },
   });
   const admin = fakeAdmin({});
@@ -768,7 +768,7 @@ test('תכל׳סת היום: משימה ברשימה משותפת מגיעה ר�
   const today = ilAgo(0).date, now = ilAgo(0).time;
   const db = fakeDb({
     todoPushTokens: { a1: { d: { token: 'A' } }, b2: { d: { token: 'B' } } },
-    todoNag: { a1: { amTime: now }, b2: { amTime: now } },
+    todoNag: { a1: { amTime: now, amShabbat: true }, b2: { amTime: now, amShabbat: true } },
     todo: {
       shared: { L1: { name: 'הבית', members: { a1: { name: 'רני' }, b2: { name: 'נוגה' } },
         tasks: { t1: { name: 'לקנות חלב', date: today, who: { uid: 'b2', name: 'נוגה' } } } } },
@@ -821,7 +821,7 @@ test('תכל׳סת היום: סדר לפי דחיפות, וברכה כשאתמו
   const yest = new Date(Date.parse(today + 'T00:00:00Z') - 864e5).toISOString().slice(0, 10);
   const db = fakeDb({
     todoPushTokens: { u1: { d: { token: 'A' } }, u2: { d: { token: 'B' } } },
-    todoNag: { u1: { amTime: now }, u2: { amTime: now } },
+    todoNag: { u1: { amTime: now, amShabbat: true }, u2: { amTime: now, amShabbat: true } },
     todo: {
       users: {
         // u1: אתמול הכול נסגר, והיום יש דחופה אחת ורגילה אחת
@@ -1004,4 +1004,25 @@ test('החזרה: בלי הגדרה מפורשת – כבוי, לא נשלח כ�
   await timers.find((x) => x.kind === 'interval' && x.ms === 60000).f();
   assert.equal(admin.sent.filter((m) => m.data && m.data.taskId === 'winback').length, 0);
   assert.equal(db.store.todoWinback, undefined);
+});
+
+test('תכל׳סת היום: לא נשלחת בשישי-שבת, אלא אם המשתמש ביקש', async () => {
+  const today = ilAgo(0).date, now = ilAgo(0).time;
+  const hNow = Number(new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', hourCycle: 'h23', hour: '2-digit' }).format(new Date()));
+  const zone = (want) => 'Etc/GMT' + (((want - hNow) % 24 + 24) % 24 > 12 ? '+' + (24 - (((want - hNow) % 24 + 24) % 24)) : '-' + (((want - hNow) % 24 + 24) % 24));
+  // u1 בישראל: תלוי ביום בפועל. u2 ביקש גם בשישי-שבת – תמיד מקבל
+  const db = fakeDb({
+    todoPushTokens: { u1: { d: { token: 'A' } }, u2: { d: { token: 'B' } } },
+    todoNag: { u1: { amTime: now }, u2: { amTime: now, amShabbat: true } },
+    todo: { users: { u1: { tasks: { t: { name: 'משימה', date: today } } }, u2: { tasks: { t: { name: 'משימה', date: today } } } } },
+  });
+  const admin = fakeAdmin({});
+  const { timers } = load(['taskReminders', 'tasksAccess'], db, admin);
+  await timers.find((x) => x.kind === 'interval' && x.ms === 60000).f();
+  const am = admin.sent.filter((m) => m.title.startsWith('תכל׳סת היום'));
+  const wd = new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Jerusalem', weekday: 'short' }).format(new Date());
+  const rest = ['Fri', 'Sat'].includes(wd);
+  assert.ok(am.some((m) => m.tokens[0] === 'B'), 'מי שאישר שישי-שבת תמיד מקבל');
+  assert.equal(am.some((m) => m.tokens[0] === 'A'), !rest, 'בשישי-שבת לא נשלח (' + wd + ')');
+  assert.equal(zone(10).length > 0, true);
 });
