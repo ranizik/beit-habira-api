@@ -33,6 +33,7 @@ function planOf(a, cfg) {
 }
 
 function register(app, admin, db, express) {
+  const { adminLog } = require('./tasksAdminApi');
   async function authUser(req) {
     const h = req.headers.authorization || '';
     const d = h.startsWith('Bearer ') ? await admin.auth().verifyIdToken(h.slice(7)).catch(() => null) : null;
@@ -173,6 +174,7 @@ function register(app, admin, db, express) {
         if (!['business', 'private', ''].includes(String(kind || ''))) return res.status(400).json({ error: 'סוג לקוח לא תקף' });
         await db.ref(`todoAccess/users/${uid}/kind`).set(kind || null);
         accInvalidate();
+        adminLog('access.kind', uid, a.name || a.email, kind === 'business' ? 'עסקי' : 'פרטי');
         return res.json({ ok: true, kind: kind || '' });
       }
       else if (action === 'price') {
@@ -212,6 +214,9 @@ function register(app, admin, db, express) {
       const n = { ...a, ...upd };
       if (action !== 'lock' && !allowedNow(a, now, cfg)) await push(uid, a.pending ? '✅ אושרת! ברוך הבא לתכל׳ס' : '✅ תכל׳ס נפתחה', a.pending ? 'אפשר להתחיל – לחץ על המיקרופון ותגיד משימה' : 'אפשר להמשיך להשתמש באפליקציה');
       accInvalidate();
+      const ACT = { lock: 'חסימה', approve: 'אישור גישה', month: 'מסלול חודשי', year: 'מסלול שנתי',
+        forever: 'חינם לתמיד', trial7: 'ניסיון 7 ימים', extend: 'הארכה', until: 'תאריך סיום' };
+      adminLog('access.set', uid, a.name || a.email, ACT[action] || action);
       res.json({ ok: true, ...pub(n, await getConfig(), now) });
     } catch (err) {
       console.error('POST /tasks/access/set error:', err.message);
@@ -239,6 +244,7 @@ function register(app, admin, db, express) {
       if (b.contact != null) { const v = String(b.contact).replace(/[^0-9+]/g, '').slice(0, 15); if (v.length >= 9) upd.contact = v; }
       await db.ref('todoAccess/config').update(upd);
       accInvalidate();
+      adminLog('access.config', null, null, Object.entries(upd).map(([k, v]) => k + '=' + v).join(', ').slice(0, 280));
       res.json({ ok: true, config: await getConfig() });
     } catch (err) {
       console.error('POST /tasks/access/config error:', err.message);

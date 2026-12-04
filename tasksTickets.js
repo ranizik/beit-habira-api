@@ -29,6 +29,7 @@ const nowId = () => Date.now().toString(36) + Math.random().toString(36).slice(2
 
 function register(app, admin, db, express) {
   const { isAdmin } = require('./tasksAdmin');
+  const { adminLog } = require('./tasksAdminApi');
   const OWNER_UID = 'staff-tasks';
 
   async function authUser(req) {
@@ -111,7 +112,7 @@ function register(app, admin, db, express) {
       const at = Date.now();
       await ref.child('msgs').child('m' + nowId()).set({ from: adminMode ? 'admin' : 'user', at, text });
       await ref.update({ status: 'open', unreadUser: adminMode, unreadAdmin: !adminMode });
-      if (adminMode) push(uid, '🛟 תשובה מהתמיכה', text.slice(0, 120), 'ticket-' + id);
+      if (adminMode) { push(uid, '🛟 תשובה מהתמיכה', text.slice(0, 120), 'ticket-' + id); adminLog('ticket.reply', uid, null, text.slice(0, 120)); }
       else push(OWNER_UID, '🛟 תגובה בפנייה', who(d) + ': ' + text.slice(0, 90), 'ticket-' + id);
       res.json({ ok: true });
     } catch (err) {
@@ -145,7 +146,7 @@ function register(app, admin, db, express) {
       const uid = adminMode ? clean(b.uid, 128) : d.uid;
       if (!SAFE.test(id) || !SAFE.test(uid)) return res.status(400).json({ error: 'מזהה לא תקין' });
       await db.ref('todoTickets/' + uid + '/' + id).update({ status: 'closed', unreadAdmin: false, unreadUser: adminMode });
-      if (adminMode) push(uid, '🛟 הפנייה נסגרה', 'אפשר לפתוח פנייה חדשה בכל רגע', 'ticket-' + id);
+      if (adminMode) { push(uid, '🛟 הפנייה נסגרה', 'אפשר לפתוח פנייה חדשה בכל רגע', 'ticket-' + id); adminLog('ticket.close', uid, null, null); }
       res.json({ ok: true });
     } catch (err) {
       res.status(500).json({ error: 'שגיאת שרת' });

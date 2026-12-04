@@ -664,6 +664,7 @@ function register(app, admin, db, express) {
         return res.json({ ok: true, preview: { title: tr(lang, msg.title), body: tr(lang, msg.body), open: msg.open, hm, night: h >= 22 || h < 7, rest: restDay(Date.now(), tz, false) } });
       }
       const sent = await wbSend(uid, owner, users, shared, 'manual');
+      if (sent) require('./tasksAdminApi').adminLog('winback.send', uid, null, 'תזכורת ידנית');
       res.json({ ok: !!sent, sent, error: sent ? undefined : 'אין לו התראות מופעלות' });
     } catch (err) {
       console.error('POST /tasks/winback/send error:', err.message);
@@ -680,7 +681,10 @@ function register(app, admin, db, express) {
       if (b.on !== undefined) upd.on = !!b.on;
       if ([7, 10, 14, 21, 30].includes(Number(b.days))) upd.days = Number(b.days);
       if (b.shabbat !== undefined) upd.shabbat = !!b.shabbat;
-      if (Object.keys(upd).length) await db.ref('todoCfg/winback').update(upd);
+      if (Object.keys(upd).length) {
+        await db.ref('todoCfg/winback').update(upd);
+        require('./tasksAdminApi').adminLog('winback.cfg', null, null, Object.entries(upd).map(([k, v]) => k + '=' + v).join(', '));
+      }
       res.json({ ok: true, ...(await wbCfg()) });
     } catch (err) {
       res.status(500).json({ error: 'שגיאת שרת' });
