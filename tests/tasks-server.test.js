@@ -1179,3 +1179,28 @@ test('ניהול: יומן פעולות – מוגן, ומסנן לפי טקסט
   const byUid = await call('POST', '/tasks/admin/log', { token: 'r', body: { uid: 'u1' } });
   assert.equal(byUid.body.rows.length, 1);
 });
+
+test('יומן: כל פעולת ניהול נרשמת – מסלול, הגדרות, תשובה לפנייה', async () => {
+  const now = Date.now();
+  const db = fakeDb({
+    todoAccess: { users: { u1: { name: 'דנה', plan: 'trial', start: now } }, config: { price: 20, freeMode: true } },
+    todoTickets: { u1: { t1: { at: now, status: 'open', msgs: { m1: { from: 'user', at: now, text: 'בעיה' } } } } },
+    todoPushTokens: { u1: { d: { token: 'A' } } },
+  });
+  const admin = fakeAdmin({ u1: {} });
+  admin.tokens.r = OWNER;
+  const { call } = load(['tasksAccess', 'tasksTickets', 'tasksAdminApi'], db, admin);
+
+  await call('POST', '/tasks/access/set', { token: 'r', body: { uid: 'u1', action: 'year' } });
+  await call('POST', '/tasks/access/config', { token: 'r', body: { price: 25 } });
+  await call('POST', '/tasks/tickets/reply', { token: 'r', body: { uid: 'u1', id: 't1', text: 'בודק' } });
+
+  const log = await call('POST', '/tasks/admin/log', { token: 'r', body: {} });
+  const acts = log.body.rows.map((r) => r.action);
+  assert.ok(acts.includes('access.set'), 'שינוי מסלול נרשם');
+  assert.ok(acts.includes('access.config'), 'שינוי הגדרות נרשם');
+  assert.ok(acts.includes('ticket.reply'), 'תשובה לפנייה נרשמה');
+  const set = log.body.rows.find((r) => r.action === 'access.set');
+  assert.equal(set.uid, 'u1');
+  assert.equal(set.detail, 'מסלול שנתי');
+});
