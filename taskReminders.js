@@ -345,7 +345,7 @@ function register(app, admin, db, express) {
   //   mode/every/max - נודניק: משימה עם שעה שלא בוצעה מזכירה שוב כל X דקות, עד Y פעמים (ברירת מחדל: כבוי)
   //   calAlert       - צלצול גם מאירוע היומן (Google/סמסונג). כבוי = תזכורת רק מתכל׳ס, בלי כפילויות
   // בהתראה: כפתורי "✅ בוצע" ו"⏰ עוד 30 דק׳" - עובדים בלי לפתוח את האפליקציה (טוקן חתום למשימה)
-  const NAG_DEFAULT = { mode: 'off', every: 30, max: 3, eve: true, eveTime: '20:00', at: true, before: [], calAlert: false, am: true, amTime: '08:00' };
+  const NAG_DEFAULT = { mode: 'off', every: 30, max: 3, eve: true, eveTime: '20:00', at: true, before: [], calAlert: false, am: true, amTime: '08:00', amShabbat: false };
   const BEFORE_OPTS = [10, 15, 30, 60, 120, 1440], EVERY_OPTS = [5, 10, 15, 30, 60, 120], MAX_OPTS = [1, 2, 3, 5, 10, 0];
   const NAG_WINDOW_MS = 24 * 3600 * 1000, NAG_MAX = 120;
   const crypto = require('crypto');
@@ -376,6 +376,7 @@ function register(app, admin, db, express) {
       if (/^([01]\d|2[0-3]):[0-5]\d$/.test(String(b.eveTime || ''))) upd.eveTime = b.eveTime;
       if (b.at !== undefined) upd.at = !!b.at;
       if (b.am !== undefined) upd.am = !!b.am;
+      if (b.amShabbat !== undefined) upd.amShabbat = !!b.amShabbat;
       if (/^([01]\d|2[0-3]):[0-5]\d$/.test(String(b.amTime || ''))) upd.amTime = b.amTime;
       if (Array.isArray(b.before)) upd.before = [...new Set(b.before.map(Number).filter((m) => BEFORE_OPTS.includes(m)))].slice(0, 3);
       if (b.calAlert !== undefined) upd.calAlert = !!b.calAlert;
@@ -514,6 +515,7 @@ function register(app, admin, db, express) {
       const tz = (await userTz(uid)) || TZ;
       const { date } = ilDateHm(now, tz);
       if (cfg.amAt === date) continue;
+      if (restDay(now, tz, cfg.amShabbat)) continue;   // שישי-שבת: יום מנוחה, אלא אם ביקש אחרת
       const at = ilTime(date, cfg.amTime || '08:00', tz);
       if (!(now >= at && now - at < AM_WINDOW_MS)) continue;
       await db.ref(`todoNag/${uid}/amAt`).set(date); // קודם מסמנים – כדי שתקלה בשליחה לא תייצר כפילות
