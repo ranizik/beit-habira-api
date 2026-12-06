@@ -8,6 +8,7 @@
  */
 const TZ = 'Asia/Jerusalem';
 const SAFE = /^[-_A-Za-z0-9]{1,128}$/;
+const OWNER_UID = 'staff-tasks'; // החשבון של בעל העסק
 const MAX_LATE_MS = 6 * 60 * 60 * 1000; // לא שולחים תזכורת שאיחרה ביותר מ-6 שעות (למשל אחרי השבתה ארוכה)
 
 // אזור זמן תקין (למשל America/New_York) או null
@@ -57,6 +58,16 @@ function register(app, admin, db, express) {
   // יומן פעילות של רשימה משותפת: מי הצטרף / יצא / צורף ע"י מי
   const logList = (listId, ev) => db.ref(`todo/shared/${listId}/log`).push({ ...ev, at: Date.now() }).catch(() => {});
 
+  // ---------- מדידת לופ ההזמנות ----------
+  // todoInvites/<sent|opened|joined|users>/<YYYY-MM-DD> = מספר
+  //   sent   - כמה פעמים נלחץ "הזמן" (קישור נוצר ונשלח)
+  //   opened - כמה קישורים נפתחו בפועל (בקשת הצטרפות הגיעה לשרת)
+  //   joined - כמה הצטרפויות הצליחו
+  //   users  - כמה מההצטרפויות היו של משתמש חדש שנפתח לו החשבון בזכות ההזמנה
+  // ספירה בלבד, בלי שמות ובלי uid - זה מדד, לא יומן.
+  const invDay = (ts) => new Date(ts || Date.now()).toLocaleDateString('en-CA', { timeZone: TZ });
+  const invInc = (kind) => db.ref(`todoInvites/${kind}/${invDay()}`).transaction((v) => (Number(v) || 0) + 1).catch(() => {});
+
   // ---------- רשימות משותפות: יצירה / הצטרפות בקישור / יציאה ----------
   // todo/shared/<listId> = { name, owner, invite, created, members: { uid: { name, at } }, tasks: {...} }
   // todo/userLists/<uid>/<listId> = true  (אינדקס - אילו רשימות משותפות יש למשתמש)
@@ -87,6 +98,7 @@ function register(app, admin, db, express) {
       if (!d) return res.status(401).json({ error: 'אין הרשאה' });
       const { listId, invite } = req.body || {};
       if (!SAFE.test(String(listId || '')) || !invite) return res.status(400).json({ error: 'קישור לא תקין' });
+      await invInc('opened');
       const list = (await db.ref(`todo/shared/${listId}`).once('value')).val();
       if (!list || !list.invite || String(invite) !== String(list.invite)) return res.status(404).json({ error: 'הקישור לא תקף או שהרשימה נמחקה' });
       const already = !!(list.members && list.members[d.uid]);
@@ -101,12 +113,47 @@ function register(app, admin, db, express) {
         }
         await db.ref(`todo/shared/${listId}/members/${d.uid}`).set({ name: displayName(d), at: Date.now(), via: 'link' });
         await logList(listId, { type: 'join', uid: d.uid, name: displayName(d) });
+        await invInc('joined');
         if (list.owner && list.owner !== d.uid) await sendToUser(list.owner, '👥 ' + (list.name ? U(list.name) : 'רשימה משותפת'), U(displayName(d)) + ' הצטרף/ה לרשימה', 'list-' + listId).catch(() => 0);
       }
+      // קישור הזמנה תקף = ערבות של משתמש קיים. מי שהמתין לאישור ידני נכנס כאן מיד,
+      // כדי שהוא לא ייתקע במסך "ממתין לאישור" בדיוק ברגע שמישהו הזמין אותו.
+      const opened = await require('./tasksAccess').openByInvite(db, d.uid, { name: d.name || '', email: d.email || '' }).catch(() => false);
+      if (opened) await invInc('users');
+      // הודעה לבעל העסק על כל הצטרפות - גם כשהרשימה לא שלו (אם שלו, הוא כבר קיבל הודעת בעלים)
+      if (!already && list.owner !== OWNER_UID) {
+        const ownerName = (list.members && list.members[list.owner] && list.members[list.owner].name) || '';
+        await sendToUser(OWNER_UID, '🔗 הצטרפות חדשה בתכל׳ס',
+          U(displayName(d)) + (opened ? ' (משתמש חדש – נכנס מיד)' : '') + ' הצטרף/ה ל"' + U(String(list.name || 'רשימה משותפת')) + '"' + (ownerName ? ' של ' + U(ownerName) : ''),
+          'join-' + listId).catch(() => 0);
+      }
       await db.ref(`todo/userLists/${d.uid}/${listId}`).set(true);
-      res.json({ ok: true, listId, name: list.name });
+      res.json({ ok: true, listId, name: list.name, access: opened ? 'opened' : undefined });
     } catch (err) {
       console.error('POST /tasks/lists/join error:', err.message);
+      res.status(500).json({ error: 'שגיאת שרת' });
+    }
+  });
+
+  // "שלחתי הזמנה" - רק ספירה, כדי שנדע כמה הזמנות נשלחו מול כמה הצטרפו.
+  // חייב להיות חבר ברשימה, ולא יותר מ-20 ספירות לשעה למשתמש (שלא ינפח את המדד).
+  const invHits = {};
+  app.post('/tasks/lists/invited', express.json(), async (req, res) => {
+    try {
+      const d = await authUser(req);
+      if (!d) return res.status(401).json({ error: 'אין הרשאה' });
+      const listId = String((req.body || {}).listId || '');
+      if (!SAFE.test(listId)) return res.status(400).json({ error: 'חסר מזהה רשימה' });
+      const now = Date.now();
+      const hits = (invHits[d.uid] || []).filter((t) => now - t < 3600000);
+      if (hits.length >= 20) return res.json({ ok: true, counted: false });
+      const m = (await db.ref(`todo/shared/${listId}/members/${d.uid}`).once('value')).val();
+      if (!m) return res.status(403).json({ error: 'לא חבר ברשימה' });
+      hits.push(now); invHits[d.uid] = hits;
+      await invInc('sent');
+      res.json({ ok: true, counted: true });
+    } catch (err) {
+      console.error('POST /tasks/lists/invited error:', err.message);
       res.status(500).json({ error: 'שגיאת שרת' });
     }
   });

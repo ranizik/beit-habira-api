@@ -304,4 +304,24 @@ async function memberLimit(db, uid) {
   return planOf(a || {}, cfg).limit;
 }
 
-module.exports = { register, blockedSet, memberLimit, OWNER_EMAILS };
+// לשימוש של מודול הרשימות: מי שהגיע דרך קישור הזמנה לרשימה קיימת נכנס מיד.
+// ההיגיון: קישור הזמנה תקף הוא ערבות של משתמש קיים, וזה האישור. האישור הידני
+// של בעל העסק נשאר למי שנרשם ישירות מהאוויר.
+// לא פותח למי שבעל העסק נעל ידנית, ולא למי שכבר מאושר (שלא לאפס לו את התקופה).
+async function openByInvite(db, uid, info) {
+  if (!uid || uid === OWNER || !SAFE.test(String(uid))) return false;
+  const ref = db.ref(`todoAccess/users/${uid}`);
+  const a = (await ref.once('value')).val();
+  if (!a || !a.pending || a.locked) return false;
+  const cfg = { ...DEF_CONFIG, ...((await db.ref('todoAccess/config').once('value')).val() || {}) };
+  const now = Date.now();
+  await ref.update({
+    pending: null, askedAt: null, orgReq: null,
+    plan: 'trial', start: a.start || now, until: now + (Number(cfg.trialDays) || 30) * DAY,
+    viaInvite: now,
+    name: a.name || (info && info.name) || '', email: a.email || (info && info.email) || '',
+  });
+  return true;
+}
+
+module.exports = { register, blockedSet, memberLimit, openByInvite, OWNER_EMAILS };
