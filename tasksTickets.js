@@ -181,9 +181,12 @@ function register(app, admin, db, express) {
       const d = await authUser(req);
       if (!isAdmin(d)) return res.status(401).json({ error: 'רק לבעל העסק (אימות Google)' });
 
-      const [allT, allD] = await Promise.all([
+      const [allT, allD, allG, allA, accCfg] = await Promise.all([
         db.ref('todoTickets').once('value').then((s) => s.val() || {}),
         db.ref('todoDiag').once('value').then((s) => s.val() || {}),
+        db.ref('todoGcal').once('value').then((s) => s.val() || {}),
+        db.ref('todoAccess/users').once('value').then((s) => s.val() || {}),
+        db.ref('todoAccess/config').once('value').then((s) => s.val() || {}),
       ]);
 
       const uids = [...new Set([...Object.keys(allT), ...Object.keys(allD)])].filter((u) => SAFE.test(u));
@@ -205,9 +208,28 @@ function register(app, admin, db, express) {
       // פניות שממתינות לתשובה קודם, ואז לפי זמן
       tickets.sort((a, b) => (b.unreadAdmin ? 1 : 0) - (a.unreadAdmin ? 1 : 0) || b.at - a.at);
 
+      // התקלות האוטומטיות הן צילום מצב מהפעם האחרונה שהמשתמש פתח את האפליקציה,
+      // והן לא התעדכנו מעולם. לכן בעל העסק ראה תקלות שכבר טופלו - למשל יומן שחובר
+      // מאז. כאן בודקים כל פריט מול המצב הנוכחי בשרת ומשמיטים את מה שכבר לא נכון.
+      const freeMode = accCfg.freeMode !== false;
+      const solved = (uid, item) => {
+        const s = String(item || '');
+        if (/\b(null|undefined|NaN)\b/.test(s)) return true;             // שארית באג - חסר משמעות למשתמש
+        if (s.includes('בלי אירועים ביומן')) {
+          const g = allG[uid];
+          return !g || !g.refresh || !!g.events;                          // התנתק, או שהאירועים כבר דולקים
+        }
+        if (s.includes('הגישה עומדת להסתיים')) {
+          if (freeMode) return true;                                      // בתקופת ההרצה אף אחד לא ננעל
+          const a = allA[uid];
+          if (!a || a.until == null) return true;
+          return Math.ceil((a.until - Date.now()) / 864e5) > 3;
+        }
+        return false;
+      };
       const diag = Object.entries(allD)
-        .map(([uid, v]) => ({ uid, ...v, ...(names[uid] || {}) }))
-        .filter((x) => (x.items || []).length)
+        .map(([uid, v]) => ({ uid, ...v, items: (v.items || []).filter((i) => !solved(uid, i)), ...(names[uid] || {}) }))
+        .filter((x) => x.items.length)
         .sort((a, b) => (b.at || 0) - (a.at || 0))
         .slice(0, 40);
 

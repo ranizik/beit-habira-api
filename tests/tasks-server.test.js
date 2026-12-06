@@ -1279,3 +1279,38 @@ test('הזמנה: מי שהגיע בקישור נכנס מיד, רני מקבל 
   assert.equal(sum.invites.all.sent, 1);
   assert.equal(sum.invites.byDay.length, 14);
 });
+
+// התקלות האוטומטיות הן צילום מצב מהפעם האחרונה שהמשתמש פתח את האפליקציה.
+// בלי בדיקה מול המצב הנוכחי, בעל העסק רודף אחרי תקלות שכבר טופלו.
+test('תקלות אוטומטיות: מה שכבר טופל לא מוצג, ושאריות null נעלמות', async () => {
+  const now = Date.now();
+  const db = fakeDb({
+    todoDiag: {
+      yaron: { at: now, items: ['שים לב מחובר, אבל בלי אירועים ביומן — המשימות נכנסות ל-Google Tasks בלבד.'] },
+      noga:  { at: now, items: ['שים לב הגישה עומדת להסתיים — נשארו null ימים.'] },
+      dani:  { at: now, items: ['שים לב מחובר, אבל בלי אירועים ביומן — המשימות נכנסות ל-Google Tasks בלבד.',
+                                'תקלה המיקרופון לא נפתח (not-allowed)'] },
+      eli:   { at: now, items: ['שים לב מחובר, אבל בלי אירועים ביומן — המשימות נכנסות ל-Google Tasks בלבד.'] },
+      rina:  { at: now, items: ['שים לב הגישה עומדת להסתיים — נשארו 2 ימים.'] },
+    },
+    // ירון: האירועים כבר דולקים. דני: מחובר והאירועים כבויים - התקלה עדיין אמיתית.
+    // אלי: התנתק מהיומן מאז, ולכן התקלה כבר לא רלוונטית.
+    todoGcal: { yaron: { refresh: 'r', events: true }, dani: { refresh: 'r', events: false } },
+    todoAccess: { config: { freeMode: false }, users: { rina: { until: now + 2 * 864e5 } } },
+  });
+  const admin = fakeAdmin({}); admin.tokens.r = OWNER;
+  const { call } = load(['tasksTickets'], db, admin);
+  const by = {};
+  ((await call('POST', '/tasks/tickets/list', { token: 'r' })).body.diag || []).forEach((d) => { by[d.uid] = d.items; });
+
+  assert.equal(by.yaron, undefined, 'היומן חובר מאז - התקלה כבר לא מוצגת');
+  assert.equal(by.noga, undefined, 'הודעת null נעלמת לגמרי');
+  assert.equal((by.dani || []).length, 2, 'מחובר והאירועים כבויים - התקלה עדיין אמיתית ונשארת');
+  assert.equal(by.eli, undefined, 'התנתק מהיומן - התקלה כבר לא רלוונטית');
+  assert.equal((by.rina || []).length, 1, 'גישה שבאמת עומדת להסתיים נשארת');
+
+  // ובתקופת ההרצה החופשית אף אחד לא ננעל, אז ההתראה הזו לא רלוונטית בכלל
+  db.ref('todoAccess/config').set({ freeMode: true });
+  const after = (await call('POST', '/tasks/tickets/list', { token: 'r' })).body.diag || [];
+  assert.ok(!after.some((d) => d.uid === 'rina'), 'במצב חינם אין התראת סיום תקופה');
+});
