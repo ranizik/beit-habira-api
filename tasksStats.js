@@ -112,7 +112,7 @@ function register(app, admin, db, express) {
   async function computeSummary() {
       const now = Date.now();
       const DAY = 864e5;
-      const [stats, todo, push, gcal, winback] = await Promise.all(['todoStats', 'todo', 'todoPushTokens', 'todoGcal', 'todoWinback'].map((p) => db.ref(p).once('value').then((s) => s.val() || {})));
+      const [stats, todo, push, gcal, winback, invites] = await Promise.all(['todoStats', 'todo', 'todoPushTokens', 'todoGcal', 'todoWinback', 'todoInvites'].map((p) => db.ref(p).once('value').then((s) => s.val() || {})));
       const sUsers = stats.users || {};
       const visitors = stats.visitors || {}; // כבר הגיע בתוך todoStats - בלי הורדה שנייה של אותו עץ
       const daily = stats.daily || {};
@@ -274,6 +274,28 @@ function register(app, admin, db, express) {
                 push: !!Object.keys(push[r.uid] || {}).length,              // אפשר לשלוח לו הודעה?
                 sent: (winback[r.uid] || {}).at || null, sentN: (winback[r.uid] || {}).n || 0 })),
           };
+        })(),
+        // ---------- לופ ההזמנות ----------
+        // כמה קישורי הזמנה נשלחו, כמה נפתחו, כמה הסתיימו בהצטרפות, וכמה מהם הביאו משתמש חדש.
+        // זה המדד שאומר אם האפליקציה מביאה אנשים בעצמה או שכל משתמש הוא עבודה ידנית.
+        invites: (() => {
+          const sum = (kind, days) => {
+            const o = invites[kind] || {};
+            const from = days ? ilDay(now - (days - 1) * DAY) : '';
+            return Object.entries(o).filter(([k]) => !from || k >= from).reduce((a, [, b]) => a + (Number(b) || 0), 0);
+          };
+          const mk = (days) => {
+            const sent = sum('sent', days), opened = sum('opened', days), joined = sum('joined', days), users = sum('users', days);
+            return { sent, opened, joined, users,
+              openPct: sent ? Math.round((opened / sent) * 100) : null,   // כמה מהקישורים שנשלחו נפתחו
+              joinPct: opened ? Math.round((joined / opened) * 100) : null }; // כמה מהפתיחות הסתיימו בהצטרפות
+          };
+          const byDay = [];
+          for (let i = 13; i >= 0; i--) {
+            const k = ilDay(now - i * DAY);
+            byDay.push({ day: k, sent: Number((invites.sent || {})[k]) || 0, joined: Number((invites.joined || {})[k]) || 0, users: Number((invites.users || {})[k]) || 0 });
+          }
+          return { d30: mk(30), all: mk(0), byDay };
         })(),
         // מי נכנס ומתי - 14 הימים האחרונים (at = שעת הכניסה האחרונה באותו יום; נתונים ישנים בלי שעה)
         activity: (() => {
