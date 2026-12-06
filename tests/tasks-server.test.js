@@ -1204,3 +1204,78 @@ test('יומן: כל פעולת ניהול נרשמת – מסלול, הגדרו
   assert.equal(set.uid, 'u1');
   assert.equal(set.detail, 'מסלול שנתי');
 });
+
+// ---------- לופ ההזמנות ----------
+// קישור הזמנה תקף הוא ערבות של משתמש קיים, ולכן הוא מחליף את האישור הידני.
+// בלי זה מי שהוזמן נתקע במסך "ממתין לאישור" בדיוק ברגע שהזמינו אותו - וההזמנה מתבזבזת.
+test('הזמנה: מי שהגיע בקישור נכנס מיד, רני מקבל הודעה, והלופ נמדד', async () => {
+  const now = Date.now();
+  const db = fakeDb({ todoAccess: { config: { approval: true, trialDays: 30, freeMode: true } },
+    todoPushTokens: { 'staff-tasks': { d1: { token: 't1', at: now } } } });
+  const admin = fakeAdmin({ noga: { email: 'noga@x.com', name: 'נוגה', created: now },
+    dani: { email: 'dani@x.com', name: 'דני', created: now },
+    rina: { email: 'rina@x.com', name: 'רינה', created: now } });
+  admin.tokens.r = OWNER;
+  admin.tokens.owner2 = { uid: 'owner2', name: 'בעל רשימה', email: 'o2@x.com' };
+  admin.tokens.n = { uid: 'noga', name: 'נוגה', email: 'noga@x.com' };
+  admin.tokens.d = { uid: 'dani', name: 'דני', email: 'dani@x.com' };
+  admin.tokens.i = { uid: 'rina', name: 'רינה', email: 'rina@x.com' };
+  const { call } = load(['taskReminders', 'tasksAccess', 'tasksStats'], db, admin);
+
+  // owner2 הוא משתמש רגיל שפתח רשימה; נוגה מוזמנת אליה
+  db.ref('todoAccess/users/owner2').set({ start: now, until: null, locked: false, plan: 'free', email: 'o2@x.com' });
+  const c = (await call('POST', '/tasks/lists/create', { token: 'owner2', body: { name: 'קניות' } })).body;
+
+  // נוגה נרשמת: עם approval=true היא ממתינה לאישור ולא מורשית
+  const before = await call('POST', '/tasks/access/me', { token: 'n' });
+  assert.equal(before.body.pending, true, 'נרשם ישירות - ממתין לאישור');
+  assert.equal(before.body.allowed, false);
+
+  // ...ואז נכנסת דרך קישור ההזמנה
+  const j = await call('POST', '/tasks/lists/join', { token: 'n', body: { listId: c.listId, invite: c.invite } });
+  assert.equal(j.body.ok, true);
+  assert.equal(j.body.access, 'opened', 'השרת מדווח שהחשבון נפתח');
+  const acc = db.get('todoAccess/users/noga');
+  assert.ok(!acc.pending, 'ההמתנה לאישור הוסרה');
+  assert.equal(acc.plan, 'trial');
+  assert.ok(acc.until > now, 'קיבלה תקופת ניסיון');
+  assert.ok(acc.viaInvite, 'מסומן שנכנסה דרך הזמנה');
+  assert.equal((await call('POST', '/tasks/access/me', { token: 'n' })).body.allowed, true, 'מורשית להשתמש');
+
+  // רני מקבל הודעה על ההצטרפות גם כשהרשימה לא שלו
+  const mine = admin.sent.filter((s) => s.tokens.includes('t1'));
+  const joinMsg = mine.find((s) => s.title.includes('הצטרפות חדשה'));
+  assert.ok(joinMsg, 'נשלחה לרני הודעה על ההצטרפות');
+  assert.ok(joinMsg.body.includes('נוגה'), 'ההודעה אומרת מי הצטרף');
+  assert.ok(joinMsg.body.includes('קניות'), 'ההודעה אומרת לאיזו רשימה');
+
+  // מי שרני נעל ידנית - הזמנה לא פותחת לו בחזרה
+  db.ref('todoAccess/users/dani').set({ start: now, until: now + 1e9, locked: true, pending: true, plan: 'trial', email: 'dani@x.com' });
+  const jd = await call('POST', '/tasks/lists/join', { token: 'd', body: { listId: c.listId, invite: c.invite } });
+  assert.equal(jd.body.ok, true, 'ההצטרפות לרשימה עצמה מצליחה');
+  assert.equal(jd.body.access, undefined, 'אבל החשבון לא נפתח');
+  assert.equal(db.get('todoAccess/users/dani').locked, true, 'הנעילה הידנית נשמרת');
+  assert.equal(db.get('todoAccess/users/dani').pending, true);
+
+  // קישור שגוי לא פותח חשבון
+  const bad = await call('POST', '/tasks/lists/join', { token: 'i', body: { listId: c.listId, invite: 'zzz' } });
+  assert.equal(bad.status, 404);
+  assert.ok(!db.get('todoAccess/users/rina'), 'קישור שגוי לא יצר ולא פתח כלום');
+
+  // מדידה: נשלחו / נפתחו / הצטרפו / משתמשים חדשים
+  assert.equal((await call('POST', '/tasks/lists/invited', { token: 'owner2', body: { listId: c.listId } })).body.counted, true);
+  assert.equal((await call('POST', '/tasks/lists/invited', { token: 'i', body: { listId: c.listId } })).status, 403, 'לא חבר ברשימה - לא סופר');
+  const day = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Jerusalem' });
+  const inv = db.get('todoInvites');
+  assert.equal(inv.sent[day], 1, 'הזמנה אחת נשלחה');
+  assert.equal(inv.opened[day], 3, 'שלוש פתיחות קישור (נוגה, דני, והשגוי)');
+  assert.equal(inv.joined[day], 2, 'שתי הצטרפויות הצליחו');
+  assert.equal(inv.users[day], 1, 'משתמש חדש אחד נפתח בזכות ההזמנה');
+
+  // הסיכום בפאנל מציג את הלופ
+  const sum = (await call('POST', '/tasks/stats/summary', { token: 'r' })).body;
+  assert.equal(sum.invites.d30.joined, 2);
+  assert.equal(sum.invites.d30.users, 1);
+  assert.equal(sum.invites.all.sent, 1);
+  assert.equal(sum.invites.byDay.length, 14);
+});
