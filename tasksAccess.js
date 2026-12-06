@@ -54,6 +54,21 @@ function register(app, admin, db, express) {
     payUrl: cfg.payEnabled ? (String((a.kind === 'business' && cfg.payUrlBusiness) || cfg.payUrl || '') || undefined) : undefined,
     orgReq: a.pending && a.orgReq && a.orgReq.name ? String(a.orgReq.name) : undefined,
   });
+  // "<listId>.<invite>" - תקף רק אם הרשימה קיימת וקוד ההזמנה מדויק. אותה בדיקה
+  // בדיוק שעושה נקודת ההצטרפות עצמה, כדי ששני המסלולים לא יוכלו להיפרד.
+  async function validInvite(p) {
+    const [listId, invite] = String(p || '').split('.');
+    if (!listId || !invite || !SAFE.test(listId)) return false;
+    const l = (await db.ref(`todo/shared/${listId}`).once('value')).val();
+    return !!(l && l.invite && String(l.invite) === String(invite));
+  }
+  async function openTrial(ref, cfg, now, info, extra) {
+    const a = { start: now, until: now + (Number(cfg.trialDays) || 30) * DAY, locked: false, plan: 'trial',
+      name: (info && info.name) || '', email: (info && info.email) || '', ...(extra || {}) };
+    await ref.set(a);
+    return a;
+  }
+
   async function ensure(uid, info, created) {
     const ref = db.ref(`todoAccess/users/${uid}`);
     let a = (await ref.once('value')).val();
@@ -62,6 +77,10 @@ function register(app, admin, db, express) {
       const now = Date.now();
       if (created === undefined) created = await admin.auth().getUser(uid).then((u) => Date.parse(u.metadata.creationTime) || 0).catch(() => 0);
       const isNew = created >= APPROVAL_SINCE;
+      // מי שהגיע עם קישור הזמנה תקף לרשימה קיימת לא נכנס כלל למצב המתנה:
+      // משתמש קיים כבר ערב עליו, וזה האישור. בלי הבדיקה כאן נוצרה בקשת אישור
+      // מיותרת לבעל העסק רגע לפני שהמוזמן נכנס ממילא.
+      if (cfg.approval && isNew && (await validInvite(info && info.join))) return (await openTrial(ref, cfg, now, info, { viaInvite: now }));
       if (cfg.approval && isNew) {
         // משתמש חדש - ממתין לאישור של בעל העסק
         a = { start: now, until: null, locked: false, pending: true, plan: 'trial', name: info.name || '', email: info.email || '', askedAt: now };
@@ -82,7 +101,7 @@ function register(app, admin, db, express) {
       const d = await authUser(req);
       if (!d) return res.status(401).json({ error: 'אין הרשאה' });
       if (d.uid === OWNER || (d.email_verified && OWNER_EMAILS.includes(String(d.email || '').toLowerCase()))) return res.json({ ok: true, allowed: true, owner: true });
-      const a = await ensure(d.uid, { name: d.name || '', email: d.email || '' });
+      const a = await ensure(d.uid, { name: d.name || '', email: d.email || '', join: (req.body || {}).join || '' });
       res.json({ ok: true, ...pub(a, await getConfig(), Date.now()) });
     } catch (err) {
       console.error('POST /tasks/access/me error:', err.message);

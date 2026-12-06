@@ -1314,3 +1314,31 @@ test('תקלות אוטומטיות: מה שכבר טופל לא מוצג, וש�
   const after = (await call('POST', '/tasks/tickets/list', { token: 'r' })).body.diag || [];
   assert.ok(!after.some((d) => d.uid === 'rina'), 'במצב חינם אין התראת סיום תקופה');
 });
+
+// מוזמן שנרשם קיבל קודם בקשת אישור לבעל העסק, ורק אחר כך נכנס ממילא דרך הקישור.
+// כלומר התראה מיותרת על החלטה שכבר נקבעה. הבדיקה שומרת שזה לא יחזור.
+test('הזמנה: מוזמן לא מייצר בקשת אישור לבעל העסק', async () => {
+  const now = Date.now();
+  const db = fakeDb({ todoAccess: { config: { approval: true, trialDays: 30 } },
+    todoPushTokens: { 'staff-tasks': { d1: { token: 't1', at: now } } } });
+  const admin = fakeAdmin({ noga: { email: 'noga@x.com', name: 'נוגה', created: now },
+    zoe: { email: 'zoe@x.com', name: 'זואי', created: now } });
+  admin.tokens.owner2 = { uid: 'owner2', name: 'בעל רשימה', email: 'o2@x.com' };
+  admin.tokens.n = { uid: 'noga', name: 'נוגה', email: 'noga@x.com' };
+  admin.tokens.z = { uid: 'zoe', name: 'זואי', email: 'zoe@x.com' };
+  const { call } = load(['taskReminders', 'tasksAccess'], db, admin);
+  db.ref('todoAccess/users/owner2').set({ start: now, until: null, locked: false, plan: 'free', email: 'o2@x.com' });
+  const c = (await call('POST', '/tasks/lists/create', { token: 'owner2', body: { name: 'קניות' } })).body;
+
+  // נוגה מגיעה עם קישור הזמנה תקף
+  const me = await call('POST', '/tasks/access/me', { token: 'n', body: { join: c.listId + '.' + c.invite } });
+  assert.equal(me.body.allowed, true, 'נכנסת מיד');
+  assert.ok(!me.body.pending, 'ולא נכנסה להמתנה');
+  assert.ok(db.get('todoAccess/users/noga').viaInvite, 'מסומן שהגיעה דרך הזמנה');
+  assert.ok(!admin.sent.some((s) => s.title.includes('בקשת הצטרפות')), 'לא נשלחה בקשת אישור מיותרת');
+
+  // קוד שגוי לא פותח דלת: חוזרים למסלול האישור הידני
+  const bad = await call('POST', '/tasks/access/me', { token: 'z', body: { join: c.listId + '.zzzz' } });
+  assert.equal(bad.body.pending, true, 'קוד שגוי - ממתין לאישור כרגיל');
+  assert.ok(admin.sent.some((s) => s.title.includes('בקשת הצטרפות')), 'ועל זה כן נשלחת בקשה');
+});
