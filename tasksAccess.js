@@ -17,7 +17,9 @@ const { isAdmin, ADMIN_EMAILS: OWNER_EMAILS } = require('./tasksAdmin'); // הח
 const DAY = 864e5;
 // freeMode = תקופת הרצה: כל מי שאושר משתמש בחינם בלי הגבלת זמן (אין נעילה אוטומטית ואין תזכורות סוף תקופה)
 // מסלולים: פרטי / עסקי - מחיר חודשי, כמה משתתפים ברשימה משותפת כלולים, ומחיר לכל משתתף נוסף
-const DEF_CONFIG = { trialDays: 30, price: 20, priceBusiness: 40, membersPrivate: 5, membersBusiness: 12, extraPricePrivate: 5, extraPriceBusiness: 5, contact: '', approval: true, freeMode: true, payEnabled: false, payUrl: '', payUrlBusiness: '' };
+// approval=false: כל נרשם נכנס ישר לתקופת ניסיון, בלי להמתין לאישור ידני.
+// אפשר להדליק בחזרה ב-/admin ← הגדרות ← "אישור ידני למשתמש חדש".
+const DEF_CONFIG = { trialDays: 30, price: 20, priceBusiness: 40, membersPrivate: 5, membersBusiness: 12, extraPricePrivate: 5, extraPriceBusiness: 5, contact: '', approval: false, freeMode: true, payEnabled: false, payUrl: '', payUrlBusiness: '' };
 // משתמשים שנרשמו לפני שהופעל 'אישור ידני' - מקבלים ניסיון רגיל ולא נחסמים
 const APPROVAL_SINCE = Date.parse('2026-10-27T16:30:00Z');
 
@@ -45,6 +47,32 @@ function register(app, admin, db, express) {
     return fn ? fn(uid, title, body, 'access').catch(() => 0) : Promise.resolve(0);
   };
   const allowedNow = (a, now, cfg) => !!a && !a.pending && !a.locked && ((cfg && cfg.freeMode) || a.until == null || a.until > now);
+
+  // ── כיבוי האישור הידני, פעם אחת ──
+  // שינוי ברירת המחדל לבדה לא מספיק: אם הערך כבר נשמר כ-true הוא גובר עליה.
+  // רץ פעם אחת, מסמן את עצמו, ומשחרר גם את מי שתקוע כרגע בהמתנה - אחרת
+  // אנשים שנרשמו אתמול היו נשארים נעולים לנצח בלי שאף אחד יאשר אותם.
+  (async function dropApprovalOnce() {
+    try {
+      const mark = db.ref('todoAccess/migrations/noApproval');
+      if ((await mark.once('value')).val()) return;
+      await db.ref('todoAccess/config/approval').set(false);
+      const users = (await db.ref('todoAccess/users').once('value')).val() || {};
+      const cfg = await getConfig(), now = Date.now();
+      const freed = [];
+      for (const [uid, a] of Object.entries(users)) {
+        if (!a || !a.pending || a.locked) continue;
+        await db.ref(`todoAccess/users/${uid}`).update({ pending: null, askedAt: null, plan: a.plan || 'trial',
+          start: a.start || now, until: a.until || now + (Number(cfg.trialDays) || 30) * DAY });
+        freed.push(uid);
+        await push(uid, '✅ אפשר להתחיל', 'הגישה שלך לתכל׳ס נפתחה. בוא נתחיל 🙂').catch(() => 0);
+      }
+      await mark.set({ at: now, freed: freed.length });
+      accInvalidate();
+      adminLog('access.config', null, null, 'approval=false (אוטומטי) · שוחררו ' + freed.length + ' שהמתינו');
+      console.log('[access] approval disabled, released', freed.length, 'pending users');
+    } catch (e) { console.error('[access] dropApprovalOnce failed:', e.message); }
+  })();
   const pub = (a, cfg, now) => ({
     allowed: allowedNow(a, now, cfg), freeMode: !!cfg.freeMode,
     locked: !!a.locked, pending: !!a.pending, plan: a.plan || 'trial', until: a.until == null ? null : a.until,

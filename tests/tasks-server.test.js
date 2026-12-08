@@ -17,7 +17,9 @@ const thisWeekPlan = () => {
 };
 
 test('מנויים: משתמש חדש ממתין לאישור, ישן מקבל גישה, מנהל תמיד מורשה', async () => {
-  const db = fakeDb({ todoPushTokens: { 'staff-tasks': { d: { token: 'O' } }, newbie: { d: { token: 'N' } } } });
+  // הבדיקה הזו היא על התנהגות האישור הידני, אז מדליקים אותו במפורש
+  const db = fakeDb({ todoPushTokens: { 'staff-tasks': { d: { token: 'O' } }, newbie: { d: { token: 'N' } } },
+    todoAccess: { config: { approval: true }, migrations: { noApproval: { at: 1 } } } });
   const admin = fakeAdmin({ newbie: { created: Date.now(), name: 'יוסי', email: 'y@x.com' }, old: { created: Date.parse('2026-10-01') } });
   admin.tokens.n = { uid: 'newbie', name: 'יוסי', email: 'y@x.com' };
   admin.tokens.o = { uid: 'old', name: 'נוגה' };
@@ -143,7 +145,7 @@ test('נודניק: "עוד 30 דק׳", "בוצע" (כולל משימה חוזר
 
 test('תזכורות: משתמש ממתין לאישור לא מקבל תזכורות', async () => {
   const t = ilAgo(5);
-  const db = fakeDb({ todoPushTokens: { u1: { d: { token: 'T' } } }, todoAccess: { users: { u1: { pending: true } } },
+  const db = fakeDb({ todoPushTokens: { u1: { d: { token: 'T' } } }, todoAccess: { users: { u1: { pending: true } }, migrations: { noApproval: { at: 1 } } },
     todo: { users: { u1: { tasks: { a: { id: 'a', name: 'x', date: t.date, time: t.time, created: 1 } } } } } });
   const admin = fakeAdmin({});
   const { timers } = load(['taskReminders', 'tasksAccess'], db, admin);
@@ -1210,7 +1212,7 @@ test('יומן: כל פעולת ניהול נרשמת – מסלול, הגדרו
 // בלי זה מי שהוזמן נתקע במסך "ממתין לאישור" בדיוק ברגע שהזמינו אותו - וההזמנה מתבזבזת.
 test('הזמנה: מי שהגיע בקישור נכנס מיד, רני מקבל הודעה, והלופ נמדד', async () => {
   const now = Date.now();
-  const db = fakeDb({ todoAccess: { config: { approval: true, trialDays: 30, freeMode: true } },
+  const db = fakeDb({ todoAccess: { config: { approval: true, trialDays: 30, freeMode: true }, migrations: { noApproval: { at: 1 } } },
     todoPushTokens: { 'staff-tasks': { d1: { token: 't1', at: now } } } });
   const admin = fakeAdmin({ noga: { email: 'noga@x.com', name: 'נוגה', created: now },
     dani: { email: 'dani@x.com', name: 'דני', created: now },
@@ -1319,7 +1321,7 @@ test('תקלות אוטומטיות: מה שכבר טופל לא מוצג, וש�
 // כלומר התראה מיותרת על החלטה שכבר נקבעה. הבדיקה שומרת שזה לא יחזור.
 test('הזמנה: מוזמן לא מייצר בקשת אישור לבעל העסק', async () => {
   const now = Date.now();
-  const db = fakeDb({ todoAccess: { config: { approval: true, trialDays: 30 } },
+  const db = fakeDb({ todoAccess: { config: { approval: true, trialDays: 30 }, migrations: { noApproval: { at: 1 } } },
     todoPushTokens: { 'staff-tasks': { d1: { token: 't1', at: now } } } });
   const admin = fakeAdmin({ noga: { email: 'noga@x.com', name: 'נוגה', created: now },
     zoe: { email: 'zoe@x.com', name: 'זואי', created: now } });
@@ -1341,4 +1343,33 @@ test('הזמנה: מוזמן לא מייצר בקשת אישור לבעל העס
   const bad = await call('POST', '/tasks/access/me', { token: 'z', body: { join: c.listId + '.zzzz' } });
   assert.equal(bad.body.pending, true, 'קוד שגוי - ממתין לאישור כרגיל');
   assert.ok(admin.sent.some((s) => s.title.includes('בקשת הצטרפות')), 'ועל זה כן נשלחת בקשה');
+});
+
+// רני ביקש שאנשים יצטרפו ישירות בלי אישור. שינוי ברירת המחדל לבדה לא מספיק -
+// ערך שכבר נשמר כ-true גובר עליה - ולכן יש כיבוי חד-פעמי שגם משחרר את התקועים.
+test('אישור ידני: נכבה אוטומטית, והממתינים משוחררים', async () => {
+  const now = Date.now();
+  const db = fakeDb({ todoAccess: { config: { approval: true, trialDays: 30 },
+    users: {
+      noga: { start: now, pending: true, askedAt: now, plan: 'trial', email: 'noga@x.com' },
+      dani: { start: now, pending: true, locked: true, plan: 'trial', email: 'dani@x.com' },
+      rina: { start: now, until: now + 5 * 864e5, plan: 'paid', email: 'rina@x.com' },
+    } } });
+  const admin = fakeAdmin({ zoe: { email: 'zoe@x.com', name: 'זואי', created: now } });
+  admin.tokens.z = { uid: 'zoe', name: 'זואי', email: 'zoe@x.com' };
+  const { call } = load(['tasksAccess'], db, admin);
+  await new Promise((r) => setTimeout(r, 40));   // ההעברה רצה ברקע עם העלייה
+
+  assert.equal(db.get('todoAccess/config').approval, false, 'ההגדרה נכבתה בפועל, לא רק בברירת המחדל');
+  assert.ok(!db.get('todoAccess/users/noga').pending, 'מי שהמתין שוחרר');
+  assert.ok(db.get('todoAccess/users/noga').until > now, 'וקיבל תקופת ניסיון');
+  assert.equal(db.get('todoAccess/users/dani').pending, true, 'מי שננעל ידנית נשאר נעול');
+  assert.equal(db.get('todoAccess/users/rina').plan, 'paid', 'משלם קיים לא נגעו בו');
+  assert.equal(db.get('todoAccess/migrations/noApproval').freed, 1);
+
+  // ומכאן נרשם חדש נכנס ישר, בלי בקשה לבעל העסק
+  const me = await call('POST', '/tasks/access/me', { token: 'z' });
+  assert.equal(me.body.allowed, true, 'נרשם חדש נכנס מיד');
+  assert.ok(!me.body.pending);
+  assert.ok(!admin.sent.some((s) => s.title.includes('בקשת הצטרפות')), 'ולא נשלחה בקשת אישור');
 });
