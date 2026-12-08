@@ -923,6 +923,8 @@ require('./tasksGuest').register(app, admin, db, express);
 require('./tasksAdmin').register(app, admin, db, express);
 // גיבוי לילי של נתוני תכל׳ס (30 יום אחורה)
 require('./tasksBackup').register(app, admin, db, express);
+// אירועים מהיומן "תכל׳ס – מהמייל" (עוזר המייל) -> משימות בתכל׳ס + Push
+require('./tasksMailCal').register(app, admin, db, express);
 require('./tasksOrg').register(app, admin, db, express);
 require('./tasksTickets').register(app, admin, db, express);
 require('./tasksAdminApi').register(app, admin, db, express);

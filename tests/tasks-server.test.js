@@ -1373,3 +1373,112 @@ test('אישור ידני: נכבה אוטומטית, והממתינים משו�
   assert.ok(!me.body.pending);
   assert.ok(!admin.sent.some((s) => s.title.includes('בקשת הצטרפות')), 'ולא נשלחה בקשת אישור');
 });
+
+// ---------- משימות מיומן "תכל׳ס – מהמייל" ----------
+// עוזר המייל כותב אירוע ביומן נפרד, והשרת הופך אותו למשימה בתכל׳ס בתאריך של האירוע.
+// מה שחשוב כאן: תאריך נכון, בלי כפילויות גם בקריאה חוזרת, Push, ואי-יצירת לופ מאירועים שתכל׳ס עצמו שיקף.
+const mailCalEnv = () => { process.env.GCAL_CLIENT_SECRET = 'x'; process.env.MAIL_CAL_ID = 'mailcal@group.calendar.google.com'; };
+const mailCalFetch = (items) => async (url, o = {}) => {
+  if (String(url).includes('oauth2.googleapis.com/token')) return { status: 200, json: async () => ({ access_token: 'A', expires_in: 3600 }) };
+  if (String(url).includes('/calendar/v3/calendars/')) {
+    if (!String(url).includes(encodeURIComponent('mailcal@group.calendar.google.com'))) throw new Error('יומן לא נכון: ' + url);
+    return { ok: true, status: 200, json: async () => ({ items }) };
+  }
+  return { ok: true, status: 200, json: async () => ({}) };
+};
+
+test('יומן מהמייל: אירוע -> משימה בתאריך שלו, עם Push ובלי כפילויות', async () => {
+  mailCalEnv();
+  const db = fakeDb({
+    todoGcal: { rg: { refresh: 'R', email: 'ranizik@gmail.com', cal: true } },
+    todoPushTokens: { rg: { d1: { token: 'T1' } } },
+  });
+  const admin = fakeAdmin({ rg: { email: 'ranizik@gmail.com', name: 'רני', created: 1 } });
+  const realFetch = global.fetch;
+  global.fetch = mailCalFetch([
+    { id: 'ev1', status: 'confirmed', summary: '✅ להתקשר לחברת החשמל', description: 'מאת: iec.co.il\nhttps://mail.google.com/x', start: { dateTime: '2026-12-10T09:00:00+02:00' } },
+    { id: 'ev2', status: 'confirmed', summary: 'לחדש רישיון', start: { date: '2026-12-15' } },
+    { id: 'ev3', status: 'cancelled', summary: 'בוטל', start: { date: '2026-12-16' } },
+    { id: 'ev4', status: 'confirmed', summary: 'משימה מתכל׳ס', description: 'נוסף מתכל׳ס – tachlesapps.com', start: { date: '2026-12-17' } },
+  ]);
+  try {
+    const { timers } = load(['taskReminders', 'tasksGcal', 'tasksMailCal'], db, admin);
+    const tick = timers.find((x) => x.kind === 'interval' && x.ms === 5 * 60 * 1000).f;
+    await tick();
+
+    const tasks = Object.values(db.get('todo/users/rg/tasks') || {});
+    assert.equal(tasks.length, 2, 'רק אירוע אמיתי אחד לכל משימה (בוטל ושיקוף של תכל׳ס לא נספרים)');
+    const byName = Object.fromEntries(tasks.map((t) => [t.name, t]));
+    assert.ok(byName['להתקשר לחברת החשמל'], 'הסימון ✅ הוסר משם המשימה');
+    assert.equal(byName['להתקשר לחברת החשמל'].date, '2026-12-10', 'התאריך של האירוע');
+    assert.equal(byName['להתקשר לחברת החשמל'].time, '09:00', 'והשעה שלו');
+    assert.match(byName['להתקשר לחברת החשמל'].notes, /iec\.co\.il/, 'פרטי האירוע נשמרים בהערות');
+    assert.equal(byName['לחדש רישיון'].date, '2026-12-15');
+    assert.equal(byName['לחדש רישיון'].time, '', 'אירוע של יום שלם - בלי שעה');
+    assert.ok(tasks.every((t) => t.done === false && t.cat === 'מהמייל' && t.src === 'mailcal'));
+
+    assert.equal(admin.sent.length, 2, 'Push לכל משימה חדשה');
+    assert.ok(admin.sent.every((m) => m.title.includes('מהמייל')));
+    assert.ok(db.get('todoMailCal/rg/ev/ev1').id, 'האירוע נרשם כדי לא לחזור');
+    assert.equal(db.get('todoMailCal/status').ok, true);
+
+    // קריאה חוזרת של אותו יומן לא יוצרת שוב כלום
+    admin.sent.length = 0;
+    await tick();
+    assert.equal(Object.keys(db.get('todo/users/rg/tasks')).length, 2, 'בלי כפילויות');
+    assert.equal(admin.sent.length, 0, 'ובלי Push נוסף');
+  } finally { global.fetch = realFetch; delete process.env.MAIL_CAL_ID; }
+});
+
+test('יומן מהמייל: הרבה אירועים -> התראה מסכמת אחת', async () => {
+  mailCalEnv();
+  const db = fakeDb({
+    todoGcal: { rg: { refresh: 'R', email: 'ranizik@gmail.com', cal: true } },
+    todoPushTokens: { rg: { d1: { token: 'T1' } } },
+  });
+  const admin = fakeAdmin({ rg: { email: 'ranizik@gmail.com', created: 1 } });
+  const realFetch = global.fetch;
+  global.fetch = mailCalFetch([1, 2, 3, 4, 5].map((i) => ({ id: 'e' + i, status: 'confirmed', summary: 'משימה ' + i, start: { date: '2026-12-2' + i } })));
+  try {
+    const { timers } = load(['taskReminders', 'tasksGcal', 'tasksMailCal'], db, admin);
+    await timers.find((x) => x.kind === 'interval' && x.ms === 5 * 60 * 1000).f();
+    assert.equal(Object.keys(db.get('todo/users/rg/tasks')).length, 5);
+    assert.equal(admin.sent.length, 1, 'התראה אחת מסכמת');
+    assert.match(admin.sent[0].body, /5/);
+  } finally { global.fetch = realFetch; delete process.env.MAIL_CAL_ID; }
+});
+
+test('יומן מהמייל: בלי הרשאת יומן לא נוצרות משימות, ונשלחת התראה אחת לבעלים', async () => {
+  mailCalEnv();
+  const db = fakeDb({
+    todoGcal: { rg: { refresh: 'R', email: 'ranizik@gmail.com', cal: false } },
+    todoPushTokens: { rg: { d1: { token: 'T1' } } },
+  });
+  const admin = fakeAdmin({ rg: { email: 'ranizik@gmail.com', created: 1 } });
+  const realFetch = global.fetch;
+  global.fetch = mailCalFetch([{ id: 'ev1', status: 'confirmed', summary: 'משימה', start: { date: '2026-12-10' } }]);
+  try {
+    const { timers } = load(['taskReminders', 'tasksGcal', 'tasksMailCal'], db, admin);
+    const tick = timers.find((x) => x.kind === 'interval' && x.ms === 5 * 60 * 1000).f;
+    await tick();
+    assert.ok(!db.get('todo/users/rg/tasks'), 'לא נוצרו משימות');
+    assert.equal(db.get('todoMailCal/status').ok, false);
+    assert.equal(admin.sent.length, 1, 'התראה על הבעיה');
+    await tick();
+    assert.equal(admin.sent.length, 1, 'ולא מציקים שוב באותו יום');
+  } finally { global.fetch = realFetch; delete process.env.MAIL_CAL_ID; }
+});
+
+test('יומן מהמייל: כבוי כשאין מזהה יומן', async () => {
+  process.env.GCAL_CLIENT_SECRET = 'x';
+  delete process.env.MAIL_CAL_ID;
+  const db = fakeDb({ todoGcal: { rg: { refresh: 'R', email: 'ranizik@gmail.com', cal: true } } });
+  const admin = fakeAdmin({ rg: { email: 'ranizik@gmail.com', created: 1 } });
+  const realFetch = global.fetch;
+  global.fetch = async () => { throw new Error('לא אמור לקרוא לגוגל'); };
+  try {
+    const { timers } = load(['taskReminders', 'tasksGcal', 'tasksMailCal'], db, admin);
+    await timers.find((x) => x.kind === 'interval' && x.ms === 5 * 60 * 1000).f();
+    assert.ok(!db.get('todo/users/rg/tasks'));
+  } finally { global.fetch = realFetch; }
+});

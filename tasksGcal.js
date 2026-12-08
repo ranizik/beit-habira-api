@@ -60,6 +60,7 @@ function register(app, admin, db, express) {
     tokenCache[uid] = { token: data.access_token, exp: Date.now() + (data.expires_in || 3600) * 1000 };
     return data.access_token;
   }
+  module.exports.accessToken = accessToken; // גם למודול היומן מהמייל (tasksMailCal) - אותו מטמון טוקנים
 
   function gtaskBody(t) {
     return {
