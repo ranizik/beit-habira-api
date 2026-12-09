@@ -1566,3 +1566,26 @@ test('צ׳אט: השרת אומר עד איפה הצד השני קרא', async (
   assert.equal(last.body.msgs.length, 2);
   assert.equal(last.body.mateRead, last.body.msgs[0].id, 'הסימון נשאר על הראשונה - השנייה עוד לא נקראה');
 });
+
+// הודעה שנשלחת למי שאין לו מכשיר רשום מחכה בשקט. בלי הסימון הזה אי אפשר
+// להבדיל בינה לבין הודעה שפשוט עוד לא נפתחה.
+test('צ׳אט: השרת אומר אם לצד השני יש בכלל מכשיר לפוש', async () => {
+  const base = { todoChat: { pair: { a: 'staff-tasks', b: 'efrat' } },
+    todoAccess: { users: { efrat: { name: 'אפרת' } }, migrations: { noApproval: { at: 1 } } } };
+  const mk = (extra) => {
+    const db = fakeDb(Object.assign({}, base, extra));
+    const admin = fakeAdmin({});
+    admin.tokens.r = OWNER;
+    return load(['taskReminders', 'tasksChat'], db, admin);
+  };
+
+  const off = mk({});
+  await off.call('POST', '/tasks/chat/send', { token: 'r', body: { text: 'שלום' } });
+  assert.equal((await off.call('POST', '/tasks/chat/list', { token: 'r' })).body.matePush, false,
+    'בלי מכשיר רשום - האפליקציה תציין "בלי התראה"');
+
+  const on = mk({ todoPushTokens: { efrat: { dev1: { token: 'abc', at: 1 } } } });
+  await on.call('POST', '/tasks/chat/send', { token: 'r', body: { text: 'שלום' } });
+  assert.equal((await on.call('POST', '/tasks/chat/list', { token: 'r' })).body.matePush, true,
+    'יש מכשיר רשום - ההודעה תצלצל');
+});

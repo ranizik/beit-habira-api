@@ -84,7 +84,11 @@ function register(app, admin, db, express) {
       const nameOf = (u) => (u === 'staff-tasks' ? 'רני' : ((names[u] || {}).name || (names[u] || {}).email || 'שותף'));
       // עד איפה הצד השני קרא - כדי שאפשר יהיה לסמן "נקראה" על ההודעות שלי
       const mateRead = (await db.ref(`todoChat/read/${mate}`).once('value')).val() || null;
-      res.json({ ok: true, me: d.uid, mate, mateName: nameOf(mate), msgs, unread, mateRead });
+      // האם לצד השני יש בכלל מכשיר רשום לפוש. בלי זה ההודעה נשמרת ומחכה בשקט,
+      // בלי שהוא יידע עליה - והאפליקציה מציינת את זה ליד ההודעה.
+      const mateTok = (await db.ref(`todoPushTokens/${mate}`).once('value')).val();
+      const matePush = !!(mateTok && Object.keys(mateTok).length);
+      res.json({ ok: true, me: d.uid, mate, mateName: nameOf(mate), msgs, unread, mateRead, matePush });
     } catch (err) {
       console.error('POST /tasks/chat/list error:', err.message);
       res.status(500).json({ error: 'שגיאת שרת' });
