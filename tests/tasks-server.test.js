@@ -1542,3 +1542,27 @@ test('צ׳אט פרטי: רק שני המשתתפים, והשני מקבל הת�
   await call('POST', '/tasks/chat/cfg', { token: 'r', body: { uid: '' } });
   assert.equal((await call('POST', '/tasks/chat/list', { token: 'r' })).status, 403, 'אחרי כיבוי הצ׳אט סגור');
 });
+
+// בלי לדעת אם ההודעה נקראה, הצ'אט חסר. השרת מחזיר עד איפה הצד השני קרא.
+test('צ׳אט: השרת אומר עד איפה הצד השני קרא', async () => {
+  const db = fakeDb({ todoChat: { pair: { a: 'staff-tasks', b: 'efrat' } },
+    todoAccess: { users: { efrat: { name: 'אפרת' } }, migrations: { noApproval: { at: 1 } } } });
+  const admin = fakeAdmin({});
+  admin.tokens.r = OWNER;
+  admin.tokens.e = { uid: 'efrat', name: 'אפרת', email: 'e@x.com' };
+  const { call } = load(['taskReminders', 'tasksChat'], db, admin);
+
+  await call('POST', '/tasks/chat/send', { token: 'r', body: { text: 'הודעה ראשונה' } });
+  const before = await call('POST', '/tasks/chat/list', { token: 'r' });
+  assert.ok(!before.body.mateRead, 'לפני שהיא פתחה - אין סימון קריאה');
+
+  await call('POST', '/tasks/chat/list', { token: 'e' });          // אפרת פותחת וקוראת
+  const after = await call('POST', '/tasks/chat/list', { token: 'r' });
+  assert.equal(after.body.mateRead, after.body.msgs[0].id, 'אחרי שפתחה - הסימון מצביע על ההודעה שקראה');
+
+  // הודעה חדשה שלי עדיין לא נקראה
+  await call('POST', '/tasks/chat/send', { token: 'r', body: { text: 'הודעה שנייה' } });
+  const last = await call('POST', '/tasks/chat/list', { token: 'r' });
+  assert.equal(last.body.msgs.length, 2);
+  assert.equal(last.body.mateRead, last.body.msgs[0].id, 'הסימון נשאר על הראשונה - השנייה עוד לא נקראה');
+});

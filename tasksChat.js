@@ -82,7 +82,9 @@ function register(app, admin, db, express) {
 
       const names = (await db.ref('todoAccess/users').once('value')).val() || {};
       const nameOf = (u) => (u === 'staff-tasks' ? 'רני' : ((names[u] || {}).name || (names[u] || {}).email || 'שותף'));
-      res.json({ ok: true, me: d.uid, mate, mateName: nameOf(mate), msgs, unread });
+      // עד איפה הצד השני קרא - כדי שאפשר יהיה לסמן "נקראה" על ההודעות שלי
+      const mateRead = (await db.ref(`todoChat/read/${mate}`).once('value')).val() || null;
+      res.json({ ok: true, me: d.uid, mate, mateName: nameOf(mate), msgs, unread, mateRead });
     } catch (err) {
       console.error('POST /tasks/chat/list error:', err.message);
       res.status(500).json({ error: 'שגיאת שרת' });
