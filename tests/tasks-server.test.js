@@ -1482,3 +1482,63 @@ test('יומן מהמייל: כבוי כשאין מזהה יומן', async () =>
     assert.ok(!db.get('todo/users/rg/tasks'));
   } finally { global.fetch = realFetch; }
 });
+
+// צ'אט פרטי בין שני אנשים. ההרשאה נבדקת בשרת בכל קריאה - מי שלא בזוג
+// לא רואה כלום גם אם ינחש את הכתובת.
+test('צ׳אט פרטי: רק שני המשתתפים, והשני מקבל התראה', async () => {
+  const now = Date.now();
+  const db = fakeDb({
+    todoAccess: { users: { efrat: { name: 'אפרת', email: 'e@x.com' }, dani: { name: 'דני' } },
+      migrations: { noApproval: { at: 1 } } },
+    todoPushTokens: { efrat: { d1: { token: 'E', at: now } }, 'staff-tasks': { d1: { token: 'R', at: now } } },
+  });
+  const admin = fakeAdmin({});
+  admin.tokens.r = OWNER;
+  admin.tokens.e = { uid: 'efrat', name: 'אפרת', email: 'e@x.com' };
+  admin.tokens.d = { uid: 'dani', name: 'דני', email: 'd@x.com' };
+  const { call } = load(['taskReminders', 'tasksChat'], db, admin);   // sendToUser חי ב-taskReminders
+
+  // לפני שהוגדר זוג - סגור לכולם
+  assert.equal((await call('POST', '/tasks/chat/list', { token: 'r' })).status, 403, 'בלי זוג מוגדר אין צ׳אט');
+
+  // בעל העסק בוחר את אפרת
+  assert.equal((await call('POST', '/tasks/chat/cfg', { token: 'e', body: { uid: 'efrat' } })).status, 401, 'רק בעל העסק קובע');
+  const cfg = await call('POST', '/tasks/chat/cfg', { token: 'r', body: { uid: 'efrat' } });
+  assert.equal(cfg.body.ok, true);
+  assert.equal(db.get('todoChat/pair').b, 'efrat');
+  assert.equal((await call('POST', '/tasks/chat/cfg', { token: 'r', body: { uid: 'nobody' } })).status, 404, 'משתמש שלא קיים נדחה');
+
+  // שליחה משני הצדדים
+  assert.equal((await call('POST', '/tasks/chat/send', { token: 'r', body: { text: 'קונה חלב?' } })).body.ok, true);
+  assert.equal((await call('POST', '/tasks/chat/send', { token: 'e', body: { text: 'כן, וגם לחם' } })).body.ok, true);
+
+  // מי שאינו בזוג חסום לגמרי
+  assert.equal((await call('POST', '/tasks/chat/send', { token: 'd', body: { text: 'שלום?' } })).status, 403, 'זר לא יכול לשלוח');
+  assert.equal((await call('POST', '/tasks/chat/list', { token: 'd' })).status, 403, 'וגם לא לקרוא');
+  assert.equal((await call('POST', '/tasks/chat/unread', { token: 'd' })).body.on, false, 'ואצלו הכפתור כבוי');
+
+  // כל צד רואה את שתי ההודעות, ואת שלו מסומנת כשלו
+  const mine = await call('POST', '/tasks/chat/list', { token: 'r' });
+  assert.equal(mine.body.msgs.length, 2);
+  assert.equal(mine.body.me, 'staff-tasks');
+  assert.equal(mine.body.mate, 'efrat');
+  assert.equal(mine.body.mateName, 'אפרת');
+  assert.deepEqual(mine.body.msgs.map((m) => m.text), ['קונה חלב?', 'כן, וגם לחם']);
+
+  // התראה לצד השני, לא לעצמי
+  const toEfrat = admin.sent.filter((s) => s.tokens.includes('E'));
+  const toRani = admin.sent.filter((s) => s.tokens.includes('R'));
+  assert.equal(toEfrat.length, 1, 'אפרת קיבלה את ההודעה של רני');
+  assert.ok(toEfrat[0].body.includes('קונה חלב'), 'והטקסט בפנים');
+  assert.equal(toRani.length, 1, 'ורני קיבל את שלה');
+
+  // ספירת שלא-נקראו, ואיפוס אחרי קריאה
+  await call('POST', '/tasks/chat/send', { token: 'e', body: { text: 'עוד משהו' } });
+  assert.equal((await call('POST', '/tasks/chat/unread', { token: 'r' })).body.unread, 1, 'לרני יש אחת שלא נקראה');
+  await call('POST', '/tasks/chat/list', { token: 'r' });
+  assert.equal((await call('POST', '/tasks/chat/unread', { token: 'r' })).body.unread, 0, 'אחרי שפתח - אפס');
+
+  // כיבוי
+  await call('POST', '/tasks/chat/cfg', { token: 'r', body: { uid: '' } });
+  assert.equal((await call('POST', '/tasks/chat/list', { token: 'r' })).status, 403, 'אחרי כיבוי הצ׳אט סגור');
+});

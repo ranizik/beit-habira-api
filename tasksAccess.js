@@ -130,7 +130,10 @@ function register(app, admin, db, express) {
       if (!d) return res.status(401).json({ error: 'אין הרשאה' });
       if (d.uid === OWNER || (d.email_verified && OWNER_EMAILS.includes(String(d.email || '').toLowerCase()))) return res.json({ ok: true, allowed: true, owner: true });
       const a = await ensure(d.uid, { name: d.name || '', email: d.email || '', join: (req.body || {}).join || '' });
-      res.json({ ok: true, ...pub(a, await getConfig(), Date.now()) });
+      // chat: האם לחשבון הזה פתוח הצ'אט הפרטי. הכפתור באפליקציה נשען על זה,
+      // אבל ההרשאה האמיתית נבדקת שוב בכל קריאה ל-/tasks/chat/*.
+      const chat = await require('./tasksChat').inPair(d.uid).catch(() => false);
+      res.json({ ok: true, ...pub(a, await getConfig(), Date.now()), chat });
     } catch (err) {
       console.error('POST /tasks/access/me error:', err.message);
       res.status(200).json({ ok: false, allowed: true }); // תקלה בשרת לא נועלת משתמשים
