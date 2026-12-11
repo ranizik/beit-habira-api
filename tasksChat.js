@@ -23,9 +23,11 @@ function register(app, admin, db, express) {
     const d = h.startsWith('Bearer ') ? await admin.auth().verifyIdToken(h.slice(7)).catch(() => null) : null;
     return d && SAFE.test(d.uid) ? d : null;
   }
+  // kind:'chat' מגיע ל-Service Worker ומשנה שם את הרטט, כדי שהודעה אישית
+  // תורגש אחרת מתזכורת משימה
   const sendToUser = (uid, title, body, tag) => {
     const fn = require('./taskReminders').sendToUser;
-    return fn ? fn(uid, title, body, tag || 'chat').catch(() => 0) : Promise.resolve(0);
+    return fn ? fn(uid, title, body, tag || 'chat', { kind: 'chat' }).catch(() => 0) : Promise.resolve(0);
   };
   // טקסט של משתמש לא מתורגם אוטומטית
   const U = (t) => require('./tasksI18n').U(t);
