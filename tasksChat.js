@@ -136,7 +136,10 @@ function register(app, admin, db, express) {
 
       const names = (await db.ref('todoAccess/users').once('value')).val() || {};
       const myName = d.uid === 'staff-tasks' ? 'רני' : ((names[d.uid] || {}).name || 'הודעה חדשה');
-      await sendToUser(mate, '💬 ' + U(myName), U(text.slice(0, 120)), 'chat').catch(() => 0);
+      // מזהה ייחודי לכל הודעה, ולא 'chat' קבוע: עם תג זהה המערכת *מחליפה* את
+      // ההתראה הקודמת, ובאייפון החלפה כזו עוברת בשקט - ההודעה השנייה ברצף
+      // לא הייתה משמיעה כלום.
+      await sendToUser(mate, '💬 ' + U(myName), U(text.slice(0, 120)), 'chat-' + ref.key).catch(() => 0);
 
       res.json({ ok: true, id: ref.key, at });
     } catch (err) {

@@ -1589,3 +1589,23 @@ test('צ׳אט: השרת אומר אם לצד השני יש בכלל מכשיר 
   assert.equal((await on.call('POST', '/tasks/chat/list', { token: 'r' })).body.matePush, true,
     'יש מכשיר רשום - ההודעה תצלצל');
 });
+
+// שתי הודעות ברצף עם אותו תג: המערכת מחליפה את ההתראה הקודמת, ובאייפון
+// החלפה עוברת בשקט - ההודעה השנייה לא השמיעה כלום.
+test('צ׳אט: לכל הודעה תג משלה, כדי שכל אחת תצלצל', async () => {
+  const db = fakeDb({ todoChat: { pair: { a: 'staff-tasks', b: 'efrat' } },
+    todoPushTokens: { efrat: { dev1: { token: 'abc', at: 1 } } },
+    todoAccess: { users: { efrat: { name: 'אפרת' } }, migrations: { noApproval: { at: 1 } } } });
+  const admin = fakeAdmin({});
+  admin.tokens.r = OWNER;
+  const { call } = load(['taskReminders', 'tasksChat'], db, admin);
+
+  await call('POST', '/tasks/chat/send', { token: 'r', body: { text: 'ראשונה' } });
+  await call('POST', '/tasks/chat/send', { token: 'r', body: { text: 'שנייה' } });
+
+  const tags = admin.sent.map((s) => s.data.taskId);
+  assert.equal(tags.length, 2, 'שתי התראות יצאו');
+  assert.notEqual(tags[0], tags[1], 'ולכל אחת תג משלה - אין החלפה שקטה');
+  assert.ok(tags.every((t) => /^chat-/.test(t)), 'התג מזהה שזו הודעה אישית');
+  assert.ok(admin.sent.every((s) => s.data.kind === 'chat'), 'ומסומנת ככזו לרטט הנפרד');
+});
