@@ -73,6 +73,30 @@ function register(app, admin, db, express) {
       console.log('[access] approval disabled, released', freed.length, 'pending users');
     } catch (e) { console.error('[access] dropApprovalOnce failed:', e.message); }
   })();
+  // הסרטון מבטיח "חודש ראשון חינם", אבל trialDays עמד על 14. מיישרים ל-30,
+  // ומאפסים את השעון של מי שכבר רשום מיום ההרצה - לא רטרואקטיבית, כדי
+  // שאיש לא יגלה שהניסיון שלו כבר "נגמר". אף אחד לא ננעל: freeMode עדיין פעיל.
+  (async function trial30Once() {
+    try {
+      const mark = db.ref('todoAccess/migrations/trial30');
+      if ((await mark.once('value')).val()) return;
+      await db.ref('todoAccess/config/trialDays').set(30);
+      const users = (await db.ref('todoAccess/users').once('value')).val() || {};
+      const now = Date.now();
+      let reset = 0;
+      for (const [uid, a] of Object.entries(users)) {
+        // רק ניסיון פעיל. מי ששילם, קיבל חינם לתמיד, נעול או ממתין - לא נוגעים
+        if (!a || a.locked || a.pending) continue;
+        if ((a.plan || 'trial') !== 'trial' || a.until == null) continue;
+        await db.ref(`todoAccess/users/${uid}`).update({ start: now, until: now + 30 * DAY, warned: null, ended: null });
+        reset++;
+      }
+      await mark.set({ at: now, reset });
+      accInvalidate();
+      adminLog('access.config', null, null, 'trialDays=30 (אוטומטי) · אופס השעון ל-' + reset + ' משתמשים');
+      console.log('[access] trialDays=30, reset', reset, 'trial clocks');
+    } catch (e) { console.error('[access] trial30Once failed:', e.message); }
+  })();
   const pub = (a, cfg, now) => ({
     allowed: allowedNow(a, now, cfg), freeMode: !!cfg.freeMode,
     locked: !!a.locked, pending: !!a.pending, plan: a.plan || 'trial', until: a.until == null ? null : a.until,

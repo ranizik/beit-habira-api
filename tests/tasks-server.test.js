@@ -48,7 +48,8 @@ test('מנויים: משתמש חדש ממתין לאישור, ישן מקבל �
 });
 
 test('מנויים: תקופת הרצה (חינם) מול מצב בתשלום', async () => {
-  const db = fakeDb({ todoAccess: { users: { u1: { name: 'א', until: Date.now() - 1000, plan: 'trial' } } } });
+  // migrations.trial30 מסומן כבוצע כדי שההעברה החד-פעמית לא תאפס את הפיקסצ'ר
+  const db = fakeDb({ todoAccess: { users: { u1: { name: 'א', until: Date.now() - 1000, plan: 'trial' } }, migrations: { trial30: { at: 1 } } } });
   const admin = fakeAdmin({});
   admin.tokens.u = { uid: 'u1' }; admin.tokens.r = OWNER;
   const { call, mods } = load(['taskReminders', 'tasksAccess'], db, admin);
@@ -1608,4 +1609,45 @@ test('צ׳אט: לכל הודעה תג משלה, כדי שכל אחת תצלצל
   assert.notEqual(tags[0], tags[1], 'ולכל אחת תג משלה - אין החלפה שקטה');
   assert.ok(tags.every((t) => /^chat-/.test(t)), 'התג מזהה שזו הודעה אישית');
   assert.ok(admin.sent.every((s) => s.data.kind === 'chat'), 'ומסומנת ככזו לרטט הנפרד');
+});
+
+// הסרטון מבטיח "חודש ראשון חינם" ו-trialDays עמד על 14. ההעברה מיישרת ל-30
+// ומאפסת את השעון מיום ההרצה - בלי לנעול אף אחד ובלי לגעת במי ששילם.
+test('מנויים: ההעברה ל-30 יום מיישרת את השעון ולא נוגעת במי ששילם', async () => {
+  const now = Date.now();
+  const db = fakeDb({ todoAccess: {
+    config: { trialDays: 14, freeMode: true },
+    users: {
+      old1: { name: 'ותיק', plan: 'trial', start: now - 20 * 864e5, until: now - 6 * 864e5 },
+      paid1: { name: 'משלם', plan: 'paid', until: now + 5 * 864e5 },
+      free1: { name: 'חינם לתמיד', plan: 'free', until: null },
+      lock1: { name: 'נעול', plan: 'trial', until: now - 1000, locked: true },
+    },
+  } });
+  const admin = fakeAdmin({});
+  admin.tokens.r = OWNER;
+  const { call } = load(['taskReminders', 'tasksAccess'], db, admin);
+  await new Promise((r) => setTimeout(r, 30));          // ההעברה רצה ברקע ב-register
+
+  const u = async (uid) => (await db.ref('todoAccess/users/' + uid).once('value')).val();
+  const cfg = (await db.ref('todoAccess/config').once('value')).val();
+  assert.equal(cfg.trialDays, 30, 'הקונפיג עודכן ל-30');
+
+  const o = await u('old1');
+  assert.ok(o.until > now + 29 * 864e5, 'ותיק קיבל 30 יום מהיום, לא רטרואקטיבית');
+  assert.ok(o.start >= now - 1000, 'והשעון מתחיל עכשיו');
+
+  assert.equal((await u('paid1')).until, now + 5 * 864e5, 'מי ששילם לא נגע');
+  assert.equal((await u('free1')).until, null, 'חינם לתמיד נשאר');
+  assert.equal((await u('lock1')).until, now - 1000, 'נעול לא שוחרר בטעות');
+
+  // לא רצה פעמיים
+  const mark = (await db.ref('todoAccess/migrations/trial30').once('value')).val();
+  assert.ok(mark && mark.at, 'ההעברה מסומנת');
+  assert.equal(mark.reset, 1, 'רק הניסיון הפעיל אופס');
+
+  // במצב חינם אין ספירה בכלל - וזה מה שגרם ל"הניסיון נגמר מחר"
+  admin.tokens.o = { uid: 'old1' };
+  assert.equal((await call('POST', '/tasks/access/me', { token: 'o' })).body.daysLeft, null,
+    'freeMode: daysLeft הוא null, ולא מספר');
 });
