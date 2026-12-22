@@ -119,8 +119,9 @@ async function requireApiKey(req, res, next) {
 app.get('/', (req, res) => {
   res.json({ status: 'ok', service: 'beit-habira-api', time: new Date().toISOString() });
 });
+const { buildHealth } = require('./health');
 app.get('/health', (req, res) => {
-  res.json({ status: 'ok' });
+  res.json(buildHealth());
 });
 
 // ================= תשלומים (PayPlus) - ציבורי, נגיש ללקוחות מהאפליקציה =================

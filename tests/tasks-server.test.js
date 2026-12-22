@@ -1664,3 +1664,27 @@ test('מנויים: ההעברה ל-30 יום מיישרת את השעון ול�
   assert.equal((await call('POST', '/tasks/access/me', { token: 'o' })).body.daysLeft, null,
     'freeMode: daysLeft הוא null, ולא מספר');
 });
+
+// בלי מזהה קומיט ב-/health אי אפשר להוכיח איזה build באמת רץ ב-Render:
+// פריסה עוברת בירוק, השרת מגיב 200, ועדיין ייתכן שהקוד הישן מגיש.
+test('בריאות: /health מחזיר מזהה קומיט וזמן עלייה', () => {
+  const { buildHealth } = require('../health');
+
+  const live = buildHealth({ RENDER_GIT_COMMIT: 'abcdef1234567890' }, '2026-12-22T08:00:00.000Z', 42.7);
+  assert.equal(live.status, 'ok', 'נשאר תואם למה שהיה');
+  assert.equal(live.commit, 'abcdef1', 'שבעת התווים הראשונים של הקומיט');
+  assert.equal(live.startedAt, '2026-12-22T08:00:00.000Z');
+  assert.equal(live.uptimeSec, 43, 'שניות שלמות');
+
+  // סביבה מקומית בלי המשתנה - לא נשבר
+  const dev = buildHealth({}, '2026-12-22T08:00:00.000Z', 1);
+  assert.equal(dev.status, 'ok');
+  assert.equal(dev.commit, 'dev', 'בלי משתנה סביבה מחזיר dev ולא קורס');
+
+  // שם חלופי, למקרה שהסביבה משתנה
+  assert.equal(buildHealth({ GIT_COMMIT: '1234567abcdef' }, 'x', 0).commit, '1234567');
+
+  // שום דבר רגיש לא דולף
+  const keys = Object.keys(buildHealth({ RENDER_GIT_COMMIT: 'a'.repeat(40), FIREBASE_KEY: 'סוד', PAYPLUS_SECRET_KEY: 'סוד' }, 'x', 0));
+  assert.deepEqual(keys.sort(), ['commit', 'startedAt', 'status', 'uptimeSec'], 'רק ארבעה שדות');
+});
