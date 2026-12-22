@@ -2,7 +2,14 @@
 // Firebase / FCM / Google מדומים בזיכרון – לא נוגעים בנתונים אמיתיים.
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { fakeDb, fakeAdmin, load, ilAgo, ilHourNow } = require('./helpers');
+const { fakeDb, fakeAdmin, load, ilAgo, ilHourNow, freezeClock } = require('./helpers');
+
+// שעון קבוע לכל הקובץ. בלי זה בדיקות התזכורות משוות שעה שהן חישבו לשעה
+// שהקוד מחשב רגע אחר כך, ונופלות על גבול הדקה כשהמכונה עמוסה.
+// ברירת מחדל: שלישי 22.12.2026, 10:30 בישראל (08:30 UTC) - יום חול רגיל.
+// להרצה בתאריך אחר:  TEST_NOW=2027-01-31T08:30:00Z node --test tests/
+process.env.TZ = 'Asia/Jerusalem';
+const FROZEN = freezeClock(process.env.TEST_NOW || '2026-12-22T08:30:00.000Z');
 
 const OWNER = { uid: 'staff-tasks', gadmin: true }; // כניסת מנהל אחרי אימות Google
 const quietNow = () => { const h = ilHourNow(); return h >= 22 || h < 7; };

@@ -82,4 +82,22 @@ function ilAgo(min) {
 }
 const ilHourNow = () => Number(new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Jerusalem', hourCycle: 'h23', hour: '2-digit' }).format(new Date()));
 
-module.exports = { fakeDb, fakeAdmin, load, ilAgo, ilHourNow };
+// ── שעון קבוע ──────────────────────────────────────────────────────────
+// בדיקות התזכורות מחשבות שעה (ilAgo) ואז הקוד מחשב שעה בעצמו רגע אחר כך.
+// על גבול הדקה - וזה קורה כשהמכונה עמוסה, למשל שתי חבילות במקביל - שתי
+// השעות שונות והבדיקה נופלת בלי שום קשר להתנהגות הקוד.
+// TEST_NOW מאפשר להריץ את אותן בדיקות בתאריך אחר ולהוכיח שאין תלות בתאריך.
+const REAL_DATE = Date;
+function freezeClock(when) {
+  const fixed = typeof when === 'number' ? when : REAL_DATE.parse(when);
+  if (!Number.isFinite(fixed)) throw new Error('freezeClock: זמן לא תקין — ' + when);
+  class FrozenDate extends REAL_DATE {
+    constructor(...a) { super(...(a.length ? a : [fixed])); }
+    static now() { return fixed; }
+  }
+  global.Date = FrozenDate;
+  return { fixed, restore() { global.Date = REAL_DATE; } };
+}
+
+module.exports = { fakeDb, fakeAdmin, load, ilAgo, ilHourNow, freezeClock };
+
