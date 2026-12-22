@@ -95,9 +95,19 @@ function freezeClock(when) {
     constructor(...a) { super(...(a.length ? a : [fixed])); }
     static now() { return fixed; }
   }
+  const prev = global.Date;          // מחזירים לשעון שהיה, לא ל"אמיתי"
   global.Date = FrozenDate;
-  return { fixed, restore() { global.Date = REAL_DATE; } };
+  return { fixed, restore() { global.Date = prev; } };
 }
 
-module.exports = { fakeDb, fakeAdmin, load, ilAgo, ilHourNow, freezeClock };
+// בדיקה שבודקת תזכורת צריכה שעה שבה המוצר באמת שולח: בלילה (22:00-07:00)
+// הוא שותק בכוונה, וסביב 09:00 נכנסת גם "תכל׳סת היום". לכן בדיקות כאלה
+// קובעות לעצמן שעה, ולא תלויות בשעה שבה ה-CI במקרה רץ.
+const SEND_HOUR = '2026-12-22T08:30:00.000Z';   // שלישי, 10:30 בישראל
+async function atSendingHour(fn) {
+  const clk = freezeClock(SEND_HOUR);
+  try { return await fn(); } finally { clk.restore(); }
+}
+
+module.exports = { fakeDb, fakeAdmin, load, ilAgo, ilHourNow, freezeClock, atSendingHour };
 

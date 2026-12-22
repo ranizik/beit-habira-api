@@ -2,7 +2,7 @@
 // Firebase / FCM / Google מדומים בזיכרון – לא נוגעים בנתונים אמיתיים.
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { fakeDb, fakeAdmin, load, ilAgo, ilHourNow, freezeClock } = require('./helpers');
+const { fakeDb, fakeAdmin, load, ilAgo, ilHourNow, freezeClock, atSendingHour } = require('./helpers');
 
 // שעון קבוע לכל הקובץ. בלי זה בדיקות התזכורות משוות שעה שהן חישבו לשעה
 // שהקוד מחשב רגע אחר כך, ונופלות על גבול הדקה כשהמכונה עמוסה.
@@ -99,6 +99,7 @@ test('מנויים: תקופת הרצה (חינם) מול מצב בתשלום', 
 
 // ---------- תזכורות + נודניק ----------
 test('תזכורות: בשעת המשימה, בלי כפילות, ונודניק אחרי 5 דקות', async () => {
+  await atSendingHour(async () => {
   const t = ilAgo(10);
   const db = fakeDb({ todoPushTokens: { 'staff-tasks': { d1: { token: 'T' } } }, todoNag: { 'staff-tasks': { mode: 'all', every: 5 } },
     todo: { tasks: { t1: { id: 't1', name: 'להזמין קולה', date: t.date, time: t.time, done: false, created: Date.now() - 864e5 } } } });
@@ -117,9 +118,11 @@ test('תזכורות: בשעת המשימה, בלי כפילות, ונודניק
   await tick();
   if (quietNow()) assert.equal(admin.sent.length, 0, 'שעות שקט');
   else assert.match(admin.sent[0].title, /^🔁 עדיין לא בוצע/);
+  });
 });
 
 test('נודניק: "עוד 30 דק׳", "בוצע" (כולל משימה חוזרת), טוקן מזויף נדחה, הגדרות', async () => {
+  await atSendingHour(async () => {
   const t = ilAgo(10);
   const db = fakeDb({ todoPushTokens: { 'staff-tasks': { d1: { token: 'T' } } },
     todo: { tasks: { t1: { id: 't1', name: 'להשקות', date: t.date, time: t.time, done: false, rep: 'daily', created: Date.now() - 864e5 } } } });
@@ -149,6 +152,7 @@ test('נודניק: "עוד 30 דק׳", "בוצע" (כולל משימה חוזר
   const s = await call('POST', '/tasks/nag/settings', { token: 'r', body: { mode: 'urgent', every: 15 } });
   assert.equal(s.body.mode, 'urgent'); assert.equal(s.body.every, 15);
   assert.equal((await call('POST', '/tasks/nag/settings', { token: 'r', body: { every: 7 } })).body.every, 15, 'ערך לא חוקי נדחה');
+  });
 });
 
 test('תזכורות: משתמש ממתין לאישור לא מקבל תזכורות', async () => {
@@ -487,6 +491,7 @@ test('הסכמה: כבוי - אף אחד לא נחסם; פעיל - משתמש ק
 });
 
 test('תזכורות אישיות: "לפני המשימה" כמו ביומן, הגדרות "יום לפני", נודניק מוגבל, ערכים לא חוקיים נדחים', async () => {
+  await atSendingHour(async () => {
   const soon = ilAgo(-25); // משימה בעוד 25 דקות
   const db = fakeDb({ todoPushTokens: { a: { d: { token: 'A' } }, b: { d: { token: 'B' } } },
     todoNag: { a: { before: [30], at: true }, b: { before: [], eve: false } },
@@ -503,6 +508,7 @@ test('תזכורות אישיות: "לפני המשימה" כמו ביומן, ה
   const s = (await call('POST', '/tasks/nag/settings', { token: 'a', body: { before: [1440, 30, 999, 60, 10], eveTime: '09:30', every: 60, max: 2, calAlert: true } })).body;
   assert.deepEqual(s.before, [1440, 30, 60], 'עד 3, רק ערכים חוקיים'); assert.equal(s.eveTime, '09:30'); assert.equal(s.every, 60); assert.equal(s.max, 2); assert.equal(s.calAlert, true);
   assert.equal((await call('POST', '/tasks/nag/settings', { token: 'a', body: { eveTime: '25:00' } })).body.eveTime, '09:30', 'שעה לא חוקית נדחית');
+  });
 });
 
 // ---------- ארגונים (תכל׳ס לעסקים) ----------
