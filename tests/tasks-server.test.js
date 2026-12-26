@@ -1688,3 +1688,211 @@ test('בריאות: /health מחזיר מזהה קומיט וזמן עלייה',
   const keys = Object.keys(buildHealth({ RENDER_GIT_COMMIT: 'a'.repeat(40), FIREBASE_KEY: 'סוד', PAYPLUS_SECRET_KEY: 'סוד' }, 'x', 0));
   assert.deepEqual(keys.sort(), ['commit', 'startedAt', 'status', 'uptimeSec'], 'רק ארבעה שדות');
 });
+
+// ═══════════ WhatsApp ═══════════
+// כל הבדיקות האלה מריצות את whatsapp.js האמיתי. fetch מוחלף כדי שאף הודעה
+// לא תצא למטא, ומה שנשלח נאסף כדי לבדוק *מה* נאמר למשתמש.
+const crypto = require('crypto');
+const SECRET = 'test-app-secret';
+
+function waEnv(extra) {
+  const old = { ...process.env };
+  Object.assign(process.env, {
+    WHATSAPP_APP_SECRET: SECRET,
+    WHATSAPP_VERIFY_TOKEN: 'verify-me',
+    WHATSAPP_TOKEN: 'tok',
+    WHATSAPP_PHONE_ID: '1595417733644582',
+    ...(extra || {}),
+  });
+  return () => { for (const k of Object.keys(process.env)) delete process.env[k]; Object.assign(process.env, old); };
+}
+
+function waSetup(dbState, extraEnv) {
+  const restoreEnv = waEnv(extraEnv);
+  const sent = [];
+  const realFetch = global.fetch;
+  global.fetch = async (url, opt) => {
+    sent.push({ url: String(url), body: JSON.parse((opt && opt.body) || '{}') });
+    return { ok: true, status: 200, json: async () => ({ messages: [{ id: 'wamid.out' }] }) };
+  };
+  const db = fakeDb(dbState);
+  const admin = fakeAdmin({});
+  const { mods, call } = load(['taskReminders', 'whatsapp'], db, admin);
+  const api = mods.whatsapp;
+  return { db, admin, call, sent, api,
+    texts: () => sent.filter((s) => s.body.type === 'text').map((s) => s.body.text.body),
+    restore() { global.fetch = realFetch; restoreEnv(); } };
+}
+
+const sign = (body) => 'sha256=' + crypto.createHmac('sha256', SECRET).update(Buffer.from(JSON.stringify(body))).digest('hex');
+const inbound = (from, text, id) => ({
+  entry: [{ changes: [{ value: { messages: [{ from, id: id || 'wamid.' + Math.random(), type: 'text', text: { body: text } }] } }] }],
+});
+
+const PILOT = { todoAccess: { config: { whatsappEnabled: true } }, todoWhatsapp: { pilot: { u1: true } } };
+
+test('וואטסאפ: אימות webhook של מטא', async () => {
+  const s = waSetup({});
+  try {
+    const ok = await s.call('GET', '/whatsapp/webhook', { query: { 'hub.mode': 'subscribe', 'hub.verify_token': 'verify-me', 'hub.challenge': '12345' } });
+    assert.equal(ok.status, 200);
+    assert.equal(ok.body, '12345', 'מחזיר את ה-challenge');
+    const bad = await s.call('GET', '/whatsapp/webhook', { query: { 'hub.mode': 'subscribe', 'hub.verify_token': 'לא-נכון', 'hub.challenge': '1' } });
+    assert.equal(bad.status, 403, 'טוקן שגוי נדחה');
+  } finally { s.restore(); }
+});
+
+test('וואטסאפ: הודעה בלי חתימה תקפה נדחית', async () => {
+  const s = waSetup(PILOT);
+  try {
+    const body = inbound('972500000001', 'שלום');
+    assert.equal((await s.call('POST', '/whatsapp/webhook', { body })).status, 403, 'בלי חתימה');
+    assert.equal((await s.call('POST', '/whatsapp/webhook', { body, headers: { 'x-hub-signature-256': 'sha256=' + '0'.repeat(64) } })).status, 403, 'חתימה שגויה');
+    assert.equal((await s.call('POST', '/whatsapp/webhook', { body, headers: { 'x-hub-signature-256': sign(body) } })).status, 200, 'חתימה תקפה');
+    assert.equal(s.sent.length > 0, true, 'ורק אז מעבדים את ההודעה');
+  } finally { s.restore(); }
+});
+
+test('וואטסאפ: קישור מספר בקוד חד-פעמי, וניתוק', async () => {
+  const s = waSetup(PILOT);
+  try {
+    s.admin.tokens.t1 = { uid: 'u1' };
+    const c = await s.call('POST', '/tasks/whatsapp/code', { token: 't1' });
+    assert.equal(c.body.on, true);
+    assert.match(String(c.body.code), /^\d{6}$/, 'קוד בן שש ספרות');
+
+    const body = inbound('972500000001', 'חבר אותי לתכל׳ס: ' + c.body.code);
+    await s.call('POST', '/whatsapp/webhook', { body, headers: { 'x-hub-signature-256': sign(body) } });
+    assert.match(s.texts().join('|'), /מחובר!/, 'אישור קישור');
+    assert.equal((await s.db.ref('todoWhatsapp/byUid/u1').once('value')).val().phone, '972500000001');
+
+    const st = await s.call('POST', '/tasks/whatsapp/status', { token: 't1' });
+    assert.equal(st.body.linked, true);
+    assert.ok(!/0000001$/.test(String(st.body.phone)) || /^\*\*\*/.test(String(st.body.phone)), 'המספר מוסתר');
+
+    await s.call('POST', '/tasks/whatsapp/unlink', { token: 't1' });
+    assert.equal((await s.db.ref('todoWhatsapp/byUid/u1').once('value')).val(), null, 'הניתוק מוחק את המיפוי');
+  } finally { s.restore(); }
+});
+
+test('וואטסאפ: קוד שפג תוקף נדחה', async () => {
+  const s = waSetup({ ...PILOT, todoWhatsapp: { pilot: { u1: true }, links: { 111111: { uid: 'u1', at: Date.now() - 20 * 60000 } } } });
+  try {
+    const body = inbound('972500000002', '111111');
+    await s.call('POST', '/whatsapp/webhook', { body, headers: { 'x-hub-signature-256': sign(body) } });
+    assert.match(s.texts().join('|'), /לא תקף|פג תוקף/, 'נדחה');
+    assert.equal((await s.db.ref('todoWhatsapp/byUid/u1').once('value')).val(), null, 'ולא נוצר קישור');
+  } finally { s.restore(); }
+});
+
+test('וואטסאפ: הודעה יוצרת משימה עם פירוש זמן, ומחזירה אישור', async () => {
+  const s = waSetup({ ...PILOT, todoWhatsapp: { pilot: { u1: true }, byPhone: { 972500000001: { uid: 'u1', lastIn: Date.now() } }, byUid: { u1: { phone: '972500000001' } } } });
+  try {
+    const body = inbound('972500000001', 'לקנות ביצים מחר ב-10 לבית');
+    await s.call('POST', '/whatsapp/webhook', { body, headers: { 'x-hub-signature-256': sign(body) } });
+    const tasks = Object.values((await s.db.ref('todo/users/u1/tasks').once('value')).val() || {});
+    assert.equal(tasks.length, 1, 'נוצרה משימה אחת');
+    assert.equal(tasks[0].name, 'לקנות ביצים לבית', 'הזמן הוסר מהשם');
+    assert.equal(tasks[0].time, '10:00');
+    assert.equal(tasks[0].src, 'whatsapp_text', 'מקור היצירה נשמר');
+    assert.match(s.texts().join('|'), /נרשם: לקנות ביצים לבית/, 'אישור עם מה שהובן');
+    assert.match(s.texts().join('|'), /מחר ב-10:00/, 'כולל מתי');
+  } finally { s.restore(); }
+});
+
+test('וואטסאפ: "מחר בערב" מתפרש ל-19:00 גם בשרת', async () => {
+  const s = waSetup({ ...PILOT, todoWhatsapp: { pilot: { u1: true }, byPhone: { 972500000001: { uid: 'u1', lastIn: Date.now() } }, byUid: { u1: { phone: '972500000001' } } } });
+  try {
+    const body = inbound('972500000001', 'להתקשר לספק מחר בערב');
+    await s.call('POST', '/whatsapp/webhook', { body, headers: { 'x-hub-signature-256': sign(body) } });
+    const t = Object.values((await s.db.ref('todo/users/u1/tasks').once('value')).val() || {})[0];
+    assert.equal(t.time, '19:00', 'אותן ברירות מחדל כמו באפליקציה');
+    assert.equal(t.name, 'להתקשר לספק');
+  } finally { s.restore(); }
+});
+
+test('וואטסאפ: פקודות היום/מחר/בוצע/עזרה', async () => {
+  const today = new Date(); const ymd = (d) => d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+  const s = waSetup({ ...PILOT,
+    todoWhatsapp: { pilot: { u1: true }, byPhone: { 972500000001: { uid: 'u1', lastIn: Date.now() } }, byUid: { u1: { phone: '972500000001' } } },
+    todo: { users: { u1: { tasks: {
+      a: { id: 'a', name: 'לשלם ארנונה', date: ymd(today), time: '09:00', done: false, created: 1 },
+      b: { id: 'b', name: 'להזמין סחורה', date: ymd(new Date(Date.now() + 86400000)), time: '11:00', done: false, created: 2 },
+    } } } } });
+  try {
+    const hit = async (txt) => { const body = inbound('972500000001', txt); await s.call('POST', '/whatsapp/webhook', { body, headers: { 'x-hub-signature-256': sign(body) } }); return s.texts().pop(); };
+    assert.match(await hit('עזרה'), /תכל׳ס בוואטסאפ/);
+    assert.match(await hit('היום'), /לשלם ארנונה/);
+    assert.ok(!/להזמין סחורה/.test(await hit('היום')), 'מחר לא נכנס להיום');
+    assert.match(await hit('מחר'), /להזמין סחורה/);
+    assert.match(await hit('בוצע'), /סומן כבוצע/);
+    assert.equal((await s.db.ref('todo/users/u1/tasks/b/done').once('value')).val(), true, 'האחרונה שנוצרה סומנה');
+    // פקודה לא יוצרת משימה
+    const n = Object.keys((await s.db.ref('todo/users/u1/tasks').once('value')).val()).length;
+    assert.equal(n, 2, 'אף פקודה לא נרשמה כמשימה');
+  } finally { s.restore(); }
+});
+
+test('וואטסאפ: אותה הודעה פעמיים נרשמת פעם אחת', async () => {
+  const s = waSetup({ ...PILOT, todoWhatsapp: { pilot: { u1: true }, byPhone: { 972500000001: { uid: 'u1', lastIn: Date.now() } }, byUid: { u1: { phone: '972500000001' } } } });
+  try {
+    const body = inbound('972500000001', 'לאסוף חבילה', 'wamid.SAME');
+    const h = { 'x-hub-signature-256': sign(body) };
+    await s.call('POST', '/whatsapp/webhook', { body, headers: h });
+    await s.call('POST', '/whatsapp/webhook', { body, headers: h });
+    const tasks = Object.values((await s.db.ref('todo/users/u1/tasks').once('value')).val() || {});
+    assert.equal(tasks.length, 1, 'מטא שולחת שוב כשאין 200 - חייב להירשם פעם אחת');
+  } finally { s.restore(); }
+});
+
+test('וואטסאפ: כבוי כברירת מחדל ולא יוצר משימות', async () => {
+  const s = waSetup({ todoWhatsapp: { byPhone: { 972500000001: { uid: 'u1', lastIn: Date.now() } }, byUid: { u1: { phone: '972500000001' } } } });
+  try {
+    const body = inbound('972500000001', 'לקנות חלב מחר ב-9');
+    await s.call('POST', '/whatsapp/webhook', { body, headers: { 'x-hub-signature-256': sign(body) } });
+    assert.equal((await s.db.ref('todo/users/u1/tasks').once('value')).val(), null, 'בלי whatsappEnabled לא נוצרת משימה');
+    assert.match(s.texts().join('|'), /בבדיקות/, 'והמשתמש מקבל הסבר');
+  } finally { s.restore(); }
+});
+
+test('וואטסאפ: מספר לא מוכר מקבל הפניה להרשמה', async () => {
+  const s = waSetup(PILOT);
+  try {
+    const body = inbound('972509999999', 'מה קורה');
+    await s.call('POST', '/whatsapp/webhook', { body, headers: { 'x-hub-signature-256': sign(body) } });
+    assert.match(s.texts().join('|'), /tachlesapps\.com\/\?s=wa/, 'קישור עם מקור הגעה');
+  } finally { s.restore(); }
+});
+
+test('וואטסאפ: הודעה קולית בלי שירות תמלול לא נופלת', async () => {
+  const s = waSetup({ ...PILOT, todoWhatsapp: { pilot: { u1: true }, byPhone: { 972500000001: { uid: 'u1', lastIn: Date.now() } }, byUid: { u1: { phone: '972500000001' } } } });
+  try {
+    const body = { entry: [{ changes: [{ value: { messages: [{ from: '972500000001', id: 'wamid.v1', type: 'audio', audio: { id: 'media1' } }] } }] }] };
+    const r = await s.call('POST', '/whatsapp/webhook', { body, headers: { 'x-hub-signature-256': sign(body) } });
+    assert.equal(r.status, 200);
+    assert.match(s.texts().join('|'), /קוליות עדיין לא נתמכות|בטקסט/, 'מסבירים במקום להתעלם');
+    assert.equal((await s.db.ref('todo/users/u1/tasks').once('value')).val(), null, 'ולא נוצרת משימה ריקה');
+  } finally { s.restore(); }
+});
+
+test('וואטסאפ: תזכורת נשלחת פעם אחת, ובתבנית מחוץ לחלון 24 שעות', async () => {
+  const s = waSetup({ ...PILOT, todoWhatsapp: { pilot: { u1: true }, byUid: { u1: { phone: '972500000001' } },
+    byPhone: { 972500000001: { uid: 'u1', lastIn: Date.now() - 2 * 3600000 } } } });
+  try {
+    const task = { id: 't1', name: 'להוציא כביסה', time: '10:00' };
+    await s.api.onReminder('u1', task);
+    await s.api.onReminder('u1', task);
+    const out = s.sent.map((x) => x.body.type);
+    assert.equal(out.length, 1, 'לא שולחים פעמיים לאותה משימה');
+    assert.equal(out[0], 'interactive', 'בתוך 24 שעות - טקסט חופשי עם כפתורים');
+
+    // אותו משתמש, הודעה אחרונה לפני יומיים
+    await s.db.ref('todoWhatsapp/byPhone/972500000001/lastIn').set(Date.now() - 48 * 3600000);
+    await s.api.onReminder('u1', { id: 't2', name: 'לשלם ספק', time: '11:00' });
+    const last = s.sent[s.sent.length - 1].body;
+    assert.equal(last.type, 'template', 'מחוץ לחלון - תבנית מאושרת');
+    assert.equal(last.template.name, 'tachles_reminder');
+    assert.equal(last.template.language.code, 'he');
+    assert.equal(last.template.components[0].parameters[0].text, 'לשלם ספק', 'שם המשימה כפרמטר');
+  } finally { s.restore(); }
+});

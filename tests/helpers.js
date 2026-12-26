@@ -1,6 +1,6 @@
 // כלי עזר לבדיקות: Firebase מדומה (בזיכרון), Express מדומה, ו-FCM מדומה
 const path = require('path');
-const MODS = ['taskReminders', 'tasksGcal', 'tasksStats', 'tasksAccess', 'tasksHealth', 'tasksBackup', 'tasksAdmin', 'tasksGuest', 'tasksConsent', 'tasksOrg', 'tasksMailCal'];
+const MODS = ['taskReminders', 'tasksGcal', 'tasksStats', 'tasksAccess', 'tasksHealth', 'tasksBackup', 'tasksAdmin', 'tasksGuest', 'tasksConsent', 'tasksOrg', 'tasksMailCal', 'whatsapp', 'tasksParse'];
 
 function fakeDb(initial) {
   const store = JSON.parse(JSON.stringify(initial || {}));
@@ -19,7 +19,15 @@ function fakeDb(initial) {
     update: async (u) => { for (const [k, v] of Object.entries(u)) set(p + '/' + k, v); },
     remove: async () => set(p, null),
     child: (c) => ref(p + '/' + c),
-    transaction: async (fn) => set(p, fn(get(p))),
+    // כמו ב-SDK האמיתי: החזרת undefined מהפונקציה מבטלת את הכתיבה,
+    // והתוצאה היא {committed, snapshot}. בלי זה אי אפשר לבדוק "פעם אחת בלבד".
+    transaction: async (fn) => {
+      const cur = get(p);
+      const next = fn(cur);
+      if (next === undefined) return { committed: false, snapshot: { val: () => cur } };
+      set(p, next);
+      return { committed: true, snapshot: { val: () => next } };
+    },
     push: (v) => { const k = 'k' + String(++pushN).padStart(4, '0'); const r = ref(p + '/' + k); if (v !== undefined) { set(p + '/' + k, v); return Promise.resolve(r); } return r; },
   });
   return { store, ref, get };
@@ -49,11 +57,25 @@ function fakeAdmin(users) {
 function fakeApp() {
   const routes = {};
   const app = { post: (p, ...h) => { routes['POST ' + p] = h[h.length - 1]; }, get: (p, ...h) => { routes['GET ' + p] = h[h.length - 1]; }, use: () => {} };
-  const call = async (method, p, { token, body, headers } = {}) => {
+  const call = async (method, p, { token, body, headers, query, rawBody } = {}) => {
     const h = routes[method + ' ' + p]; if (!h) throw new Error('no route ' + p);
     let out = { status: 200 };
-    const res = { status(c) { out.status = c; return this; }, json(j) { out.body = j; return this; }, type() { return this; }, send(b) { out.body = b; return this; }, redirect(c, u) { out.status = c; out.location = u; } };
-    await h({ headers: { ...(token ? { authorization: 'Bearer ' + token } : {}), ...(headers || {}) }, body: body || {}, query: {}, ip: '1.1.1.1' }, res);
+    const res = {
+      status(c) { out.status = c; return this; },
+      sendStatus(c) { out.status = c; return this; },
+      json(j) { out.body = j; return this; },
+      type() { return this; },
+      send(b) { out.body = b; return this; },
+      redirect(c, u) { out.status = c; out.location = u; },
+    };
+    const hh = { ...(token ? { authorization: 'Bearer ' + token } : {}), ...(headers || {}) };
+    const req = {
+      headers: hh,
+      get(name) { return hh[String(name).toLowerCase()]; },   // כמו ב-express
+      body: body || {}, query: query || {}, ip: '1.1.1.1',
+      rawBody: rawBody != null ? rawBody : (body ? Buffer.from(JSON.stringify(body)) : undefined),
+    };
+    await h(req, res);
     return out;
   };
   return { app, routes, call };

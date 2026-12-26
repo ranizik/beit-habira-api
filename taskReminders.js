@@ -520,6 +520,8 @@ function register(app, admin, db, express) {
         if (t.time && cfg.at && !st.at && !rem.at && now >= taskAt && now - taskAt < MAX_LATE_MS) {
           st.at = 1; st.atAt = now;
           await sendToUser(u, '⏰ הגיע הזמן: ' + U((prefix || '') + t.name), 'עכשיו - ' + t.time, id, act);
+          // גם בוואטסאפ, למי שחיבר. כבוי כברירת מחדל ולא מפיל את התזכורת הרגילה.
+          try { const wa = require('./whatsapp'); if (wa.onReminder) wa.onReminder(u, t); } catch (e) { /* לא קריטי */ }
         }
         // נודניק
         const maxN = cfg.max ? cfg.max : NAG_MAX;
