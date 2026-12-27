@@ -254,6 +254,22 @@ function register(app, admin, db, express) {
         return;
       }
       if (/^snooze:/.test(id)) { await handleCommand(uid, phone, 'דחה'); return; }
+      // "מתי להזכיר?" על משימה שנוצרה בלי זמן
+      const w = id.match(/^when:([a-z0-9-]+):(.+)$/);
+      if (w) {
+        const [, which, tid] = w;
+        const base = new Date();
+        const tmr = new Date(Date.now() + DAY);
+        const pick = which === 'today-eve' ? { d: base, t: parser.DAY_PART['ערב'] }
+          : which === 'tmr-morn' ? { d: tmr, t: parser.DAY_PART['בוקר'] }
+            : { d: tmr, t: '10:00' };
+        const ref = db.ref(`todo/users/${uid}/tasks/${tid}`);
+        const cur = (await ref.once('value')).val();
+        if (!cur) { await sendText(phone, 'המשימה כבר לא קיימת.'); return; }
+        await ref.update({ date: ymd(pick.d), time: pick.t });
+        await sendText(phone, '⏰ אזכיר לך ' + fmtWhen({ date: ymd(pick.d), time: pick.t }) + ': ' + cur.name);
+        return;
+      }
     }
 
     let text = body, source = 'whatsapp_text';
@@ -273,10 +289,11 @@ function register(app, admin, db, express) {
 
     const task = await createTask(uid, text, source);
     if (!task.date || !task.time) {
+      // מזהה המשימה נוסע בתוך הכפתור: תשובת כפתור לא אומרת על מה היא
       await sendButtons(phone, confirm(task) + '\n\nמתי להזכיר?', [
-        { id: 'when:today-eve', title: 'היום בערב' },
-        { id: 'when:tmr-morn', title: 'מחר בבוקר' },
-        { id: 'when:tmr-10', title: 'מחר ב-10' },
+        { id: 'when:today-eve:' + task.id, title: 'היום בערב' },
+        { id: 'when:tmr-morn:' + task.id, title: 'מחר בבוקר' },
+        { id: 'when:tmr-10:' + task.id, title: 'מחר ב-10' },
       ]);
     } else {
       await sendText(phone, confirm(task));

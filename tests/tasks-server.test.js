@@ -1896,3 +1896,38 @@ test('וואטסאפ: תזכורת נשלחת פעם אחת, ובתבנית מח
     assert.equal(last.template.components[0].parameters[0].text, 'לשלם ספק', 'שם המשימה כפרמטר');
   } finally { s.restore(); }
 });
+
+test('וואטסאפ: כפתורי "מתי להזכיר?" קובעים זמן למשימה שנוצרה בלעדיו', async () => {
+  const s = waSetup({ ...PILOT, todoWhatsapp: { pilot: { u1: true }, byPhone: { 972500000001: { uid: 'u1', lastIn: Date.now() } }, byUid: { u1: { phone: '972500000001' } } } });
+  try {
+    const sig = (b) => ({ 'x-hub-signature-256': sign(b) });
+    // משימה בלי זמן -> נשלחים כפתורים, ובתוכם מזהה המשימה
+    const b1 = inbound('972500000001', 'להחליף נורה במקלחת');
+    await s.call('POST', '/whatsapp/webhook', { body: b1, headers: sig(b1) });
+    const btns = s.sent.find((x) => x.body.type === 'interactive');
+    assert.ok(btns, 'נשלחו כפתורים');
+    const ids = btns.body.interactive.action.buttons.map((b) => b.reply.id);
+    const tid = Object.keys((await s.db.ref('todo/users/u1/tasks').once('value')).val())[0];
+    assert.ok(ids.every((i) => i.endsWith(':' + tid)), 'מזהה המשימה נוסע בכפתור: ' + ids.join(','));
+
+    // לחיצה על "מחר ב-10"
+    const b2 = { entry: [{ changes: [{ value: { messages: [{ from: '972500000001', id: 'wamid.btn1', type: 'interactive', interactive: { button_reply: { id: 'when:tmr-10:' + tid, title: 'מחר ב-10' } } }] } }] }] };
+    await s.call('POST', '/whatsapp/webhook', { body: b2, headers: sig(b2) });
+    const t = (await s.db.ref('todo/users/u1/tasks/' + tid).once('value')).val();
+    const tmr = new Date(Date.now() + 86400000);
+    const ymd = (d) => d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+    assert.equal(t.time, '10:00', 'השעה נקבעה');
+    assert.equal(t.date, ymd(tmr), 'והתאריך מחר');
+    assert.match(s.texts().pop(), /אזכיר לך/, 'ואישור למשתמש');
+
+    // "היום בערב" = 19:00, אותן ברירות מחדל כמו באפליקציה
+    const b3 = { entry: [{ changes: [{ value: { messages: [{ from: '972500000001', id: 'wamid.btn2', type: 'interactive', interactive: { button_reply: { id: 'when:today-eve:' + tid } } }] } }] }] };
+    await s.call('POST', '/whatsapp/webhook', { body: b3, headers: sig(b3) });
+    assert.equal((await s.db.ref('todo/users/u1/tasks/' + tid + '/time').once('value')).val(), '19:00');
+
+    // כפתור על משימה שנמחקה
+    const b4 = { entry: [{ changes: [{ value: { messages: [{ from: '972500000001', id: 'wamid.btn3', type: 'interactive', interactive: { button_reply: { id: 'when:tmr-10:task_missing' } } }] } }] }] };
+    await s.call('POST', '/whatsapp/webhook', { body: b4, headers: sig(b4) });
+    assert.match(s.texts().pop(), /כבר לא קיימת/, 'לא קורס');
+  } finally { s.restore(); }
+});
