@@ -368,6 +368,31 @@ function register(app, admin, db, express) {
     res.json({ ok: true, linked: false });
   });
 
+  // ---------- זמני: אבחון מנוי ה-WABA לאפליקציה ----------
+  // מטא מפרידה בין כתובת ה-webhook (ברמת האפליקציה) לבין המנוי של חשבון
+  // הוואטסאפ העסקי לאפליקציה. בלי המנוי מטא קולטת הודעות ולא מוסרת אותן.
+  // מוגן ב-WHATSAPP_VERIFY_TOKEN. למחוק אחרי שהחיבור עובד.
+  app.get('/whatsapp/waba', async (req, res) => {
+    const k = String(req.query.k || '');
+    const want = env('WHATSAPP_VERIFY_TOKEN');
+    if (!want || k !== want) return res.sendStatus(403);
+    const waba = env('WHATSAPP_WABA_ID') || '2357406488372161';
+    const token = env('WHATSAPP_TOKEN');
+    if (!token) return res.json({ ok: false, err: 'no-token' });
+    const method = req.query.subscribe === '1' ? 'POST' : 'GET';
+    try {
+      const r = await fetch(`${GRAPH}/${waba}/subscribed_apps`, {
+        method,
+        headers: { Authorization: 'Bearer ' + token },
+      });
+      const body = await r.json().catch(() => ({}));
+      log('אבחון WABA', method, r.status);
+      res.json({ ok: r.ok, status: r.status, method, waba, body });
+    } catch (e) {
+      res.json({ ok: false, err: e.message });
+    }
+  });
+
   // ---------- תזכורות ----------
   // נקרא מתוך ה-tick של taskReminders. בתוך 24 שעות מההודעה האחרונה של
   // המשתמש מותר טקסט חופשי; אחרי זה חייבים תבנית מאושרת.
