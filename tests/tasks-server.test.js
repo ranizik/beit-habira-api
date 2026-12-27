@@ -1931,3 +1931,87 @@ test('וואטסאפ: כפתורי "מתי להזכיר?" קובעים זמן ל
     assert.match(s.texts().pop(), /כבר לא קיימת/, 'לא קורס');
   } finally { s.restore(); }
 });
+
+// ---------- תמלול הודעות קוליות (Gemini, פיילוט) ----------
+
+const VOICE_PILOT = {
+  todoAccess: { config: { whatsappEnabled: true } },
+  todoWhatsapp: { pilot: { u1: true }, byPhone: { 972500000001: { uid: 'u1', consent: true } } },
+};
+const inboundVoice = (id) => ({
+  entry: [{ changes: [{ value: { messages: [{ from: '972500000001', id: id || 'wamid.' + Math.random(), type: 'audio', audio: { id: 'media1' } }] } }] }],
+});
+
+// מחליף את ה-fetch של waSetup בכזה שמבין מדיה של מטא ו-Gemini.
+function sttStub(s, { fileSize = 10000, transcript = 'לקנות חלב מחר בעשר' } = {}) {
+  const calls = { gemini: 0 };
+  global.fetch = async (url, opt) => {
+    const u = String(url);
+    if (/generativelanguage/.test(u)) {
+      calls.gemini++;
+      return { ok: true, status: 200, json: async () => ({ candidates: [{ content: { parts: [{ text: transcript }] } }] }) };
+    }
+    if (/\/media1$/.test(u)) return { ok: true, status: 200, json: async () => ({ url: 'https://lookaside.test/a', mime_type: 'audio/ogg; codecs=opus', file_size: fileSize }) };
+    if (/lookaside/.test(u)) return { ok: true, status: 200, arrayBuffer: async () => new ArrayBuffer(fileSize) };
+    s.sent.push({ url: u, body: JSON.parse((opt && opt.body) || '{}') });
+    return { ok: true, status: 200, json: async () => ({ messages: [{ id: 'wamid.out' }] }) };
+  };
+  return calls;
+}
+
+test('וואטסאפ קולי: מתמלל, עונה עם מה ששמע, ורושם משימה', async () => {
+  const s = waSetup(VOICE_PILOT, { WHATSAPP_STT_KEY: 'k' });
+  try {
+    sttStub(s);
+    const body = inboundVoice();
+    assert.equal((await s.call('POST', '/whatsapp/webhook', { body, headers: { 'x-hub-signature-256': sign(body) } })).status, 200);
+    await new Promise((r) => setTimeout(r, 30));
+    const all = s.sent.map((x) => JSON.stringify(x.body)).join(' ');
+    assert.match(all, /שמעתי/, 'התשובה אומרת מה נשמע');
+    assert.match(all, /לקנות חלב/, 'ומצטטת את התמלול');
+    const tasks = (await s.db.ref('todo/users/u1/tasks').once('value')).val() || {};
+    const one = Object.values(tasks)[0];
+    assert.ok(one, 'נוצרה משימה');
+    assert.equal(one.src, 'whatsapp_voice');
+  } finally { s.restore(); }
+});
+
+test('וואטסאפ קולי: הודעה מעל דקה נדחית בלי לקרוא ל-Gemini', async () => {
+  const s = waSetup(VOICE_PILOT, { WHATSAPP_STT_KEY: 'k' });
+  try {
+    const calls = sttStub(s, { fileSize: 60 * 2048 + 1 });
+    const body = inboundVoice();
+    await s.call('POST', '/whatsapp/webhook', { body, headers: { 'x-hub-signature-256': sign(body) } });
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(calls.gemini, 0, 'לא מבזבזים קריאה על הקלטה ארוכה');
+    assert.match(s.sent.map((x) => JSON.stringify(x.body)).join(' '), /ארוכה מדי/);
+    assert.equal((await s.db.ref('todo/users/u1/tasks').once('value')).val(), null, 'ולא נוצרת משימה');
+  } finally { s.restore(); }
+});
+
+test('וואטסאפ קולי: נעצר בתקרה החודשית ולא נספר מעבר לה', async () => {
+  const month = new Date().toISOString().slice(0, 7);
+  const state = JSON.parse(JSON.stringify(VOICE_PILOT));
+  state.todoWhatsapp.stt = { u1: { [month]: 60 } };
+  const s = waSetup(state, { WHATSAPP_STT_KEY: 'k' });
+  try {
+    const calls = sttStub(s);
+    const body = inboundVoice();
+    await s.call('POST', '/whatsapp/webhook', { body, headers: { 'x-hub-signature-256': sign(body) } });
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(calls.gemini, 0, 'לא קוראים ל-Gemini אחרי התקרה');
+    assert.match(s.sent.map((x) => JSON.stringify(x.body)).join(' '), /נגמרה מכסת/);
+    assert.equal((await s.db.ref(`todoWhatsapp/stt/u1/${month}`).once('value')).val(), 60, 'המונה לא עולה מעבר לתקרה');
+  } finally { s.restore(); }
+});
+
+test('וואטסאפ קולי: בלי מפתח עונים יפה ולא נופלים', async () => {
+  const s = waSetup(VOICE_PILOT);
+  try {
+    sttStub(s);
+    const body = inboundVoice();
+    assert.equal((await s.call('POST', '/whatsapp/webhook', { body, headers: { 'x-hub-signature-256': sign(body) } })).status, 200);
+    await new Promise((r) => setTimeout(r, 30));
+    assert.match(s.sent.map((x) => JSON.stringify(x.body)).join(' '), /לא נתמכות/);
+  } finally { s.restore(); }
+});

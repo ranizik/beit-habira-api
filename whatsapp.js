@@ -85,25 +85,60 @@ function register(app, admin, db, express) {
   const uidOfPhone = async (phone) => ((await db.ref(`todoWhatsapp/byPhone/${onlyDigits(phone)}`).once('value')).val() || {}).uid || null;
 
   // ---------- תמלול ----------
-  // לא נבחר עדיין ספק. כל עוד אין מפתח - עונים יפה ולא מפילים כלום.
-  async function transcribe(mediaId) {
+  // פיילוט: Gemini בשכבה החינמית. בלי מפתח - עונים יפה ולא מפילים כלום.
+  // שתי תקרות: STT_MAX הודעות לחודש למשתמש, ו-STT_MAX_SEC שניות להודעה.
+  // וואטסאפ לא שולחת את אורך ההודעה ב-webhook, אז האורך נאמד לפי גודל
+  // הקובץ: הקלטה קולית היא OPUS בערך 2 ק"ב לשנייה.
+  const STT_MAX = 60;                   // הודעות קוליות לחודש למשתמש
+  const STT_MAX_SEC = 60;               // שניות להודעה
+  const OPUS_BYTES_PER_SEC = 2048;
+  const STT_MAX_BYTES = STT_MAX_SEC * OPUS_BYTES_PER_SEC;
+  const monthKey = () => new Date().toISOString().slice(0, 7);
+
+  // מחזיר false כשהמכסה נגמרה. סופר רק ניסיונות שהגיעו עד כאן.
+  async function sttQuota(uid) {
+    const ref = db.ref(`todoWhatsapp/stt/${uid}/${monthKey()}`);
+    const r = await ref.transaction((n) => ((n || 0) >= STT_MAX ? undefined : (n || 0) + 1));
+    return r.committed;
+  }
+
+  async function transcribe(mediaId, uid) {
     const key = env('WHATSAPP_STT_KEY');
-    const url = env('WHATSAPP_STT_URL') || 'https://api.openai.com/v1/audio/transcriptions';
-    const model = env('WHATSAPP_STT_MODEL') || 'whisper-1';
+    const model = env('WHATSAPP_STT_MODEL') || 'gemini-2.0-flash';
     if (!key) return { ok: false, reason: 'no-stt' };
     try {
       const token = env('WHATSAPP_TOKEN');
       const meta = await (await fetch(`${GRAPH}/${mediaId}`, { headers: { Authorization: 'Bearer ' + token } })).json();
       if (!meta || !meta.url) return { ok: false, reason: 'no-media' };
+      if (Number(meta.file_size) > STT_MAX_BYTES) return { ok: false, reason: 'too-long' };
+      if (!(await sttQuota(uid))) return { ok: false, reason: 'quota' };
+
       const audio = await (await fetch(meta.url, { headers: { Authorization: 'Bearer ' + token } })).arrayBuffer();
-      const fd = new FormData();
-      fd.append('file', new Blob([audio], { type: meta.mime_type || 'audio/ogg' }), 'voice.ogg');
-      fd.append('model', model);
-      fd.append('language', 'he');
-      const r = await fetch(url, { method: 'POST', headers: { Authorization: 'Bearer ' + key }, body: fd });
+      if (audio.byteLength > STT_MAX_BYTES) return { ok: false, reason: 'too-long' };
+      const b64 = Buffer.from(audio).toString('base64');
+
+      const r = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(key)}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            contents: [{
+              parts: [
+                { text: 'תמלל את ההקלטה הזאת לעברית, מילה במילה. החזר אך ורק את הטקסט שנאמר, בלי הקדמה, בלי הסבר ובלי מרכאות. אם לא נשמע דיבור, החזר שורה ריקה.' },
+                { inline_data: { mime_type: (meta.mime_type || 'audio/ogg').split(';')[0], data: b64 } },
+              ],
+            }],
+            generationConfig: { temperature: 0 },
+          }),
+        }
+      );
       const j = await r.json().catch(() => ({}));
-      if (!r.ok || !j.text) return { ok: false, reason: 'stt-failed' };
-      return { ok: true, text: String(j.text).trim() };
+      if (!r.ok) { log('תמלול נכשל', r.status, ((j.error || {}).message || '').slice(0, 120)); return { ok: false, reason: 'stt-failed' }; }
+      const parts = (((j.candidates || [])[0] || {}).content || {}).parts || [];
+      const text = parts.map((p) => p.text || '').join(' ').trim();
+      if (!text) return { ok: false, reason: 'stt-empty' };
+      return { ok: true, text };
     } catch (e) { log('תמלול נכשל', e.message); return { ok: false, reason: 'stt-error' }; }
   }
 
@@ -274,11 +309,15 @@ function register(app, admin, db, express) {
 
     let text = body, source = 'whatsapp_text';
     if (msg.type === 'audio' || msg.type === 'voice') {
-      const t = await transcribe(((msg.audio || msg.voice) || {}).id);
+      const t = await transcribe(((msg.audio || msg.voice) || {}).id, uid);
       if (!t.ok) {
-        await sendText(phone, t.reason === 'no-stt'
-          ? 'הודעות קוליות עדיין לא נתמכות כאן. כתוב לי את המשימה בטקסט ואני ארשום אותה. 🙏'
-          : 'לא הצלחתי לשמוע את ההודעה. אפשר לנסות שוב או לכתוב בטקסט?');
+        const says = {
+          'no-stt': 'הודעות קוליות עדיין לא נתמכות כאן. כתוב לי את המשימה בטקסט ואני ארשום אותה. 🙏',
+          'too-long': `ההודעה ארוכה מדי - אני מתמלל עד ${STT_MAX_SEC} שניות. אפשר לשלוח הודעה קצרה יותר, או לכתוב בטקסט.`,
+          'quota': `נגמרה מכסת ההודעות הקוליות לחודש הזה (${STT_MAX}). אפשר להמשיך לכתוב לי בטקסט, וזה מתאפס בתחילת החודש.`,
+          'stt-empty': 'לא שמעתי שם דיבור. אפשר לנסות שוב?',
+        };
+        await sendText(phone, says[t.reason] || 'לא הצלחתי לשמוע את ההודעה. אפשר לנסות שוב או לכתוב בטקסט?');
         return;
       }
       text = t.text; source = 'whatsapp_voice';
@@ -288,15 +327,17 @@ function register(app, admin, db, express) {
     if (await handleCommand(uid, phone, text)) return;
 
     const task = await createTask(uid, text, source);
+    // בהודעה קולית מראים קודם מה נשמע, כדי שיהיה אפשר לתפוס תמלול שגוי
+    const heard = source === 'whatsapp_voice' ? '🎙️ שמעתי: "' + text + '"\n\n' : '';
     if (!task.date || !task.time) {
       // מזהה המשימה נוסע בתוך הכפתור: תשובת כפתור לא אומרת על מה היא
-      await sendButtons(phone, confirm(task) + '\n\nמתי להזכיר?', [
+      await sendButtons(phone, heard + confirm(task) + '\n\nמתי להזכיר?', [
         { id: 'when:today-eve:' + task.id, title: 'היום בערב' },
         { id: 'when:tmr-morn:' + task.id, title: 'מחר בבוקר' },
         { id: 'when:tmr-10:' + task.id, title: 'מחר ב-10' },
       ]);
     } else {
-      await sendText(phone, confirm(task));
+      await sendText(phone, heard + confirm(task));
     }
   }
 
@@ -366,31 +407,6 @@ function register(app, admin, db, express) {
     if (v && v.phone) await db.ref(`todoWhatsapp/byPhone/${onlyDigits(v.phone)}`).remove();
     await db.ref(`todoWhatsapp/byUid/${d.uid}`).remove();
     res.json({ ok: true, linked: false });
-  });
-
-  // ---------- זמני: אבחון מנוי ה-WABA לאפליקציה ----------
-  // מטא מפרידה בין כתובת ה-webhook (ברמת האפליקציה) לבין המנוי של חשבון
-  // הוואטסאפ העסקי לאפליקציה. בלי המנוי מטא קולטת הודעות ולא מוסרת אותן.
-  // מוגן ב-WHATSAPP_VERIFY_TOKEN. למחוק אחרי שהחיבור עובד.
-  app.get('/whatsapp/waba', async (req, res) => {
-    const k = String(req.query.k || '');
-    const want = env('WHATSAPP_VERIFY_TOKEN');
-    if (!want || k !== want) return res.sendStatus(403);
-    const waba = env('WHATSAPP_WABA_ID') || '2357406488372161';
-    const token = env('WHATSAPP_TOKEN');
-    if (!token) return res.json({ ok: false, err: 'no-token' });
-    const method = req.query.subscribe === '1' ? 'POST' : 'GET';
-    try {
-      const r = await fetch(`${GRAPH}/${waba}/subscribed_apps`, {
-        method,
-        headers: { Authorization: 'Bearer ' + token },
-      });
-      const body = await r.json().catch(() => ({}));
-      log('אבחון WABA', method, r.status);
-      res.json({ ok: r.ok, status: r.status, method, waba, body });
-    } catch (e) {
-      res.json({ ok: false, err: e.message });
-    }
   });
 
   // ---------- תזכורות ----------
