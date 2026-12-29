@@ -1,7 +1,7 @@
 // ⚠️ קובץ מיוצר - אל תערוך אותו ביד.
 // מקור: tasks-app/index.html בריפו beit-habira-push.
 // לרענון:  node tools/sync-parser.js ../beit-habira-push/tasks-app/index.html
-// נוצר: 2026-12-26
+// נוצר: 2026-12-29
 //
 // המפענח נכתב לדפדפן ומשתמש ב-curLang/tr/HEB_CH גלובליים. בשרת אין ממשק,
 // אז מספקים להם ערכי ברירת מחדל: עברית, ובלי תרגום.
@@ -44,13 +44,16 @@ function normalizeHebrewTime(text) {
   // דקות: "וחצי", "ורבע", "ו-9 דקות", "ותשע", "ועשרים וחמש", "4 09"
   const TENS={'עשרים':20,'שלושים':30,'ארבעים':40,'חמישים':50};
   const UNITS=Object.keys(HEB_NUMS).filter(w=>HEB_NUMS[w]<10).join('|'), tens=Object.keys(TENS).join('|');
-  const MIN='(?:\\s+(וחצי|ורבע)|\\s+ו-?\\s*(\\d{2}|\\d(?=\\s+דקות))(?:\\s+דקות)?|\\s+ו('+tens+')(?:\\s+ו('+UNITS+'))?(?:\\s+דקות)?|\\s+ו('+UNITS+'|שתים|שתיים)\\s+עשרה(?:\\s+דקות)?|\\s+ו(עשר|עשרה|'+UNITS+')(?:\\s+דקות)?|\\s+(\\d{2}))?(?=\\s|$|[,.])';
-  const toMin=(frac,dig,t,tu,te,u,d2)=> frac==='וחצי'?30 : frac==='ורבע'?15 : dig?+dig : t?TENS[t]+(tu?HEB_NUMS[tu]:0) : te?10+HEB_NUMS[te] : u?(u==='עשרה'?10:HEB_NUMS[u]) : d2?+d2 : 0;
-  s = s.replace(new RegExp('(בשעה|שעה|ב-?)\\s*('+words+'|\\d{1,2})(?![\\d:./])'+MIN,'g'), (all,pre,h,frac,dig,t,tu,te,u,d2)=>{
+  // "שתיים אפס שמונה" - ככה אומרים שעה בדיבור, וההכתבה מחזירה בדיוק את זה.
+  // בלי זה הדקות נבלעות והמילים נשארות תקועות בשם המשימה.
+  const MIN='(?:\\s+(וחצי|ורבע)|\\s+ו-?\\s*(\\d{2}|\\d(?=\\s+דקות))(?:\\s+דקות)?|\\s+ו('+tens+')(?:\\s+ו('+UNITS+'))?(?:\\s+דקות)?|\\s+ו('+UNITS+'|שתים|שתיים)\\s+עשרה(?:\\s+דקות)?|\\s+ו(עשר|עשרה|'+UNITS+')(?:\\s+דקות)?|\\s+אפס\\s+('+UNITS+')(?:\\s+דקות)?|\\s+אפס\\s*(\\d)(?:\\s+דקות)?|\\s+(\\d{2}))?(?=\\s|$|[,.])';
+  const toMin=(frac,dig,t,tu,te,u,z,zd,d2)=> frac==='וחצי'?30 : frac==='ורבע'?15 : dig?+dig : t?TENS[t]+(tu?HEB_NUMS[tu]:0) : te?10+HEB_NUMS[te] : u?(u==='עשרה'?10:HEB_NUMS[u]) : z?HEB_NUMS[z] : zd?+zd : d2?+d2 : 0;
+  s = s.replace(new RegExp('(בשעה|שעה|ב-?)\\s*('+words+'|\\d{1,2})(?![\\d:./])'+MIN,'g'), (all,pre,h,frac,dig,t,tu,te,u,z,zd,d2)=>{
     const H = /^\d+$/.test(h) ? +h : HEB_NUMS[h];
-    if (d2 && !/^\d+$/.test(h)) return all;
-    if (/^\d+$/.test(h) && !(frac||dig||t||te||u||d2)) return all; // "ב-15" לבד - מטופל בהמשך (אולי תאריך)              // "בארבע 09" - לא סביר, לא נוגעים
-    const M = toMin(frac,dig,t,tu,te,u,d2);
+    // "בשעה שלוש 05" מפורש - כן. "בארבע 09" בלי המילה שעה - לא סביר, לא נוגעים.
+    if (d2 && !/^\d+$/.test(h) && !/שעה/.test(pre)) return all;
+    if (/^\d+$/.test(h) && !(frac||dig||t||te||u||z||zd||d2)) return all; // "ב-15" לבד - מטופל בהמשך (אולי תאריך)
+    const M = toMin(frac,dig,t,tu,te,u,z,zd,d2);
     if (H>23 || M>59) return all;
     return 'בשעה '+H+':'+String(M).padStart(2,'0');
   });
