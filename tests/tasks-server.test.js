@@ -2057,3 +2057,45 @@ test('וואטסאפ קולי: 503 חוזר - מודיעים שהשירות עמ
     assert.match(s.sent.map((x) => JSON.stringify(x.body)).join(' '), /עמוס/, 'הודעה שמסבירה שזה זמני');
   } finally { s.restore(); }
 });
+
+// ---------- משפך הסשן הראשון ----------
+
+test('משפך: כל אדם נספר פעם אחת לשלב, גם אם נשלח שוב', async () => {
+  const db = fakeDb();
+  const admin = fakeAdmin({ a: { name: 'דני' }, b: { name: 'יוסי' } });
+  admin.tokens.a = { uid: 'a' }; admin.tokens.b = { uid: 'b' };
+  const { call } = load(['taskReminders', 'tasksAccess', 'tasksStats'], db, admin);
+
+  const first = await call('POST', '/tasks/stats/funnel', { token: 'a', body: { step: 'opened' } });
+  assert.equal(first.body.counted, true);
+  const again = await call('POST', '/tasks/stats/funnel', { token: 'a', body: { step: 'opened' } });
+  assert.equal(again.body.counted, false, 'שליחה חוזרת לא מגדילה את המונה');
+  await call('POST', '/tasks/stats/funnel', { token: 'b', body: { step: 'opened' } });
+  await call('POST', '/tasks/stats/funnel', { token: 'a', body: { step: 'mic' } });
+
+  const daily = (await db.ref('todoStats/funnel/daily').once('value')).val() || {};
+  const day = Object.values(daily)[0] || {};
+  assert.equal(day.opened, 2, 'שני אנשים נכנסו - לא שלוש שליחות');
+  assert.equal(day.mic, 1);
+});
+
+test('משפך: שלב לא מוכר נדחה, ובלי התחברות אין ספירה', async () => {
+  const db = fakeDb();
+  const admin = fakeAdmin({ a: {} });
+  admin.tokens.a = { uid: 'a' };
+  const { call } = load(['taskReminders', 'tasksAccess', 'tasksStats'], db, admin);
+  assert.equal((await call('POST', '/tasks/stats/funnel', { token: 'a', body: { step: 'הכול' } })).status, 400);
+  assert.equal((await call('POST', '/tasks/stats/funnel', { body: { step: 'opened' } })).status, 401);
+  assert.equal((await db.ref('todoStats/funnel/daily').once('value')).val(), null);
+});
+
+test('משפך: הסיכום מחזיר את ארבעת השלבים', async () => {
+  const db = fakeDb();
+  const admin = fakeAdmin({ a: { name: 'דני' } });
+  admin.tokens.r = OWNER; admin.tokens.a = { uid: 'a' };
+  const { call } = load(['taskReminders', 'tasksAccess', 'tasksStats'], db, admin);
+  for (const step of ['opened', 'mic', 'heard', 'saved']) await call('POST', '/tasks/stats/funnel', { token: 'a', body: { step } });
+  const s = (await call('POST', '/tasks/stats/summary', { token: 'r' })).body;
+  assert.deepEqual(s.funnel.d30, { opened: 1, mic: 1, heard: 1, saved: 1 });
+  assert.ok(s.funnel.since, 'יש תאריך התחלה למדידה');
+});

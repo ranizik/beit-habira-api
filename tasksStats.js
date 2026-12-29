@@ -86,6 +86,28 @@ function register(app, admin, db, express) {
     }
   });
 
+  // ── משפך הסשן הראשון ──
+  // ארבעה שלבים בכניסה הראשונה של משתמש: המסך נפתח, נלחץ המיקרופון, חזר טקסט,
+  // נשמרה משימה. בלי זה רואים רק "נרשם ולא יצר כלום" בלי לדעת איפה הוא נתקע.
+  // נספר פעם אחת למשתמש לכל שלב, ולכן המספרים הם אנשים ולא פעולות. השמירה
+  // היא בשרת ולא בדפדפן, כי אחסון בדפדפן נמחק - וזה בדיוק מה שאנחנו מודדים.
+  const FUNNEL = ['opened', 'mic', 'heard', 'saved'];
+  app.post('/tasks/stats/funnel', express.json(), async (req, res) => {
+    try {
+      const d = await authUser(req);
+      if (!d) return res.status(401).json({ error: 'אין הרשאה' });
+      const step = String((req.body || {}).step || '');
+      if (!FUNNEL.includes(step)) return res.status(400).json({ error: 'שלב לא תקף' });
+      const first = await db.ref(`todoStats/funnel/seen/${d.uid}/${step}`).transaction((v) => (v ? undefined : Date.now()));
+      if (!first.committed) return res.json({ ok: true, counted: false });   // כבר נספר למשתמש הזה
+      await inc(db.ref(`todoStats/funnel/daily/${ilDay(Date.now())}/${step}`));
+      res.json({ ok: true, counted: true });
+    } catch (err) {
+      console.error('POST /tasks/stats/funnel error:', err.message);
+      res.status(200).json({ ok: false });
+    }
+  });
+
   // מטמון בצד השרת (18-11-2026): החישוב כבד (קורא את כל העצים), לכן התשובה נשמרת
   // ומוגשת מיד, והרענון רץ ברקע. בלי זה כל פתיחה של הפאנל חיכתה לחישוב מלא.
   let sumCache = null, sumAt = 0, sumBusy = null;
@@ -219,6 +241,18 @@ function register(app, admin, db, express) {
             users: users.length,
             tasksPerActiveDay: actTask ? Math.round((perUser.reduce((a, u) => a + u.total14, 0) / actTask) * 10) / 10 : 0,
           } };
+        })(),
+        // ---------- משפך הסשן הראשון ----------
+        // כמה אנשים הגיעו לכל שלב, ב-30 הימים האחרונים ומאז ומתמיד. כל אדם
+        // נספר פעם אחת לשלב, אז אלה אנשים ולא פעולות.
+        funnel: (() => {
+          const f = (stats.funnel || {}).daily || {};
+          const from = ilDay(now - 29 * DAY);
+          const sum = (step, onlyRecent) => Object.entries(f)
+            .filter(([d]) => !onlyRecent || d >= from)
+            .reduce((a, [, v]) => a + (Number((v || {})[step]) || 0), 0);
+          const mk = (recent) => ({ opened: sum('opened', recent), mic: sum('mic', recent), heard: sum('heard', recent), saved: sum('saved', recent) });
+          return { d30: mk(true), all: mk(false), since: Object.keys(f).sort()[0] || null };
         })(),
         // ---------- החזרה ונטישה ----------
         // המספרים הקיימים אומרים כמה נכנסו; זה אומר מי לא חזר, ומתי מפסיקים.
