@@ -2015,3 +2015,45 @@ test('וואטסאפ קולי: בלי מפתח עונים יפה ולא נופל
     assert.match(s.sent.map((x) => JSON.stringify(x.body)).join(' '), /לא נתמכות/);
   } finally { s.restore(); }
 });
+
+test('וואטסאפ קולי: 503 מ-Gemini - מנסה שוב ומצליח', async () => {
+  const s = waSetup(VOICE_PILOT, { WHATSAPP_STT_KEY: 'k' });
+  try {
+    let n = 0;
+    global.fetch = async (url, opt) => {
+      const u = String(url);
+      if (/generativelanguage/.test(u)) {
+        n++;
+        if (n === 1) return { ok: false, status: 503, json: async () => ({ error: { message: 'high demand' } }) };
+        return { ok: true, status: 200, json: async () => ({ candidates: [{ content: { parts: [{ text: 'לבדוק מלאי מחר' }] } }] }) };
+      }
+      if (/\/media1$/.test(u)) return { ok: true, status: 200, json: async () => ({ url: 'https://lookaside.test/a', mime_type: 'audio/ogg', file_size: 9000 }) };
+      if (/lookaside/.test(u)) return { ok: true, status: 200, arrayBuffer: async () => new ArrayBuffer(9000) };
+      s.sent.push({ url: u, body: JSON.parse((opt && opt.body) || '{}') });
+      return { ok: true, status: 200, json: async () => ({ messages: [{ id: 'wamid.out' }] }) };
+    };
+    const body = inboundVoice();
+    await s.call('POST', '/whatsapp/webhook', { body, headers: { 'x-hub-signature-256': sign(body) } });
+    await new Promise((r) => setTimeout(r, 2500));
+    assert.equal(n, 2, 'ניסה שוב אחרי 503');
+    assert.match(s.sent.map((x) => JSON.stringify(x.body)).join(' '), /לבדוק מלאי/, 'והצליח בניסיון השני');
+  } finally { s.restore(); }
+});
+
+test('וואטסאפ קולי: 503 חוזר - מודיעים שהשירות עמוס', async () => {
+  const s = waSetup(VOICE_PILOT, { WHATSAPP_STT_KEY: 'k' });
+  try {
+    global.fetch = async (url, opt) => {
+      const u = String(url);
+      if (/generativelanguage/.test(u)) return { ok: false, status: 503, json: async () => ({ error: { message: 'high demand' } }) };
+      if (/\/media1$/.test(u)) return { ok: true, status: 200, json: async () => ({ url: 'https://lookaside.test/a', mime_type: 'audio/ogg', file_size: 9000 }) };
+      if (/lookaside/.test(u)) return { ok: true, status: 200, arrayBuffer: async () => new ArrayBuffer(9000) };
+      s.sent.push({ url: u, body: JSON.parse((opt && opt.body) || '{}') });
+      return { ok: true, status: 200, json: async () => ({ messages: [{ id: 'wamid.out' }] }) };
+    };
+    const body = inboundVoice();
+    await s.call('POST', '/whatsapp/webhook', { body, headers: { 'x-hub-signature-256': sign(body) } });
+    await new Promise((r) => setTimeout(r, 7000));
+    assert.match(s.sent.map((x) => JSON.stringify(x.body)).join(' '), /עמוס/, 'הודעה שמסבירה שזה זמני');
+  } finally { s.restore(); }
+});

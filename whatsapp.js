@@ -117,24 +117,30 @@ function register(app, admin, db, express) {
       if (audio.byteLength > STT_MAX_BYTES) return { ok: false, reason: 'too-long' };
       const b64 = Buffer.from(audio).toString('base64');
 
-      const r = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(key)}`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            contents: [{
-              parts: [
-                { text: 'תמלל את ההקלטה הזאת לעברית, מילה במילה. החזר אך ורק את הטקסט שנאמר, בלי הקדמה, בלי הסבר ובלי מרכאות. אם לא נשמע דיבור, החזר שורה ריקה.' },
-                { inline_data: { mime_type: (meta.mime_type || 'audio/ogg').split(';')[0], data: b64 } },
-              ],
-            }],
-            generationConfig: { temperature: 0 },
-          }),
-        }
-      );
-      const j = await r.json().catch(() => ({}));
-      if (!r.ok) { log('תמלול נכשל', r.status, ((j.error || {}).message || '').slice(0, 120)); return { ok: false, reason: 'stt-failed' }; }
+      // השכבה החינמית של Gemini מחזירה 503 בעומס ו-429 בחריגת קצב. שתיהן
+      // חולפות מעצמן, אז מנסים שוב לפני שמוותרים. ההמתנה גדלה בין ניסיונות.
+      const body = JSON.stringify({
+        contents: [{
+          parts: [
+            { text: 'תמלל את ההקלטה הזאת לעברית, מילה במילה. החזר אך ורק את הטקסט שנאמר, בלי הקדמה, בלי הסבר ובלי מרכאות. אם לא נשמע דיבור, החזר שורה ריקה.' },
+            { inline_data: { mime_type: (meta.mime_type || 'audio/ogg').split(';')[0], data: b64 } },
+          ],
+        }],
+        generationConfig: { temperature: 0 },
+      });
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(key)}`;
+      const WAITS = [1500, 4000];
+      let r, j;
+      for (let i = 0; ; i++) {
+        r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body });
+        j = await r.json().catch(() => ({}));
+        if (r.ok) break;
+        const retryable = r.status === 503 || r.status === 429 || r.status >= 500;
+        if (!retryable || i >= WAITS.length) break;
+        log('תמלול: ניסיון חוזר אחרי', r.status);
+        await new Promise((s) => setTimeout(s, WAITS[i]));
+      }
+      if (!r.ok) { log('תמלול נכשל', r.status, ((j.error || {}).message || '').slice(0, 120)); return { ok: false, reason: r.status === 503 || r.status === 429 ? 'stt-busy' : 'stt-failed' }; }
       const parts = (((j.candidates || [])[0] || {}).content || {}).parts || [];
       const text = parts.map((p) => p.text || '').join(' ').trim();
       if (!text) return { ok: false, reason: 'stt-empty' };
@@ -316,6 +322,7 @@ function register(app, admin, db, express) {
           'too-long': `ההודעה ארוכה מדי - אני מתמלל עד ${STT_MAX_SEC} שניות. אפשר לשלוח הודעה קצרה יותר, או לכתוב בטקסט.`,
           'quota': `נגמרה מכסת ההודעות הקוליות לחודש הזה (${STT_MAX}). אפשר להמשיך לכתוב לי בטקסט, וזה מתאפס בתחילת החודש.`,
           'stt-empty': 'לא שמעתי שם דיבור. אפשר לנסות שוב?',
+          'stt-busy': 'שירות התמלול עמוס כרגע. נסה לשלוח שוב בעוד דקה, או כתוב לי בטקסט.',
         };
         await sendText(phone, says[t.reason] || 'לא הצלחתי לשמוע את ההודעה. אפשר לנסות שוב או לכתוב בטקסט?');
         return;
