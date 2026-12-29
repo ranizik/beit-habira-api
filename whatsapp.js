@@ -104,7 +104,7 @@ function register(app, admin, db, express) {
 
   async function transcribe(mediaId, uid) {
     const key = env('WHATSAPP_STT_KEY');
-    const model = env('WHATSAPP_STT_MODEL') || 'gemini-2.0-flash';
+    const model = env('WHATSAPP_STT_MODEL') || 'gemini-3.8-flash';
     if (!key) return { ok: false, reason: 'no-stt' };
     try {
       const token = env('WHATSAPP_TOKEN');
